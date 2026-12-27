@@ -113,7 +113,25 @@ Custom JSON marshalers must emit only stored data. The adapter sees the resultin
 
 Writes accept numbers within ±9,007,199,254,740,991, including floating-point values in that range. A transactional field update validates the entire snapshot before replacing it, so an out-of-range stored number anywhere in the record prevents that write. Numbers decoded into `any` fields or `map[string]any` values use `json.Number`.
 
-Read into a pointer or a non-nil map. Successful reads replace its old contents. Outside a transaction, `GetMulti` makes one sequential request per record, with independent snapshots. Deletes are idempotent. `Exists` fetches only the shallow node, which includes immediate child names for object values.
+Read into a pointer or a non-nil map. Successful reads replace its old contents. Deletes are idempotent. `Exists` fetches only the shallow node, which includes immediate child names for object values.
+
+## Read multiple records
+
+Database-level `GetMulti` uses independent exact-path GETs. Use `Options.GetMultiConcurrency` to let them overlap.
+
+```go
+db, err := dalgo2rtdb.NewDBWithOptions(ctx, cfg, dalgo2rtdb.Options{
+    GetMultiConcurrency: 4,
+})
+if err != nil {
+    return err
+}
+return db.GetMulti(ctx, records)
+```
+
+Zero and one use serial reads. Values from 2 through 32 limit the number of reads in flight or awaiting application per call. Results are applied in input order, including when records share a destination. Missing records have `Exists() == false` and the batch continues. The first non-missing error in input order ends the batch. Earlier results are applied, later records receive no results, and any in-flight requests are canceled and joined before return.
+
+Each GET uses the handle's normal authorization and cache revalidation. Both serial and parallel batches read independent snapshots. A transactional `GetMulti` uses its single pinned record path.
 
 ## Indexed work discovery
 
