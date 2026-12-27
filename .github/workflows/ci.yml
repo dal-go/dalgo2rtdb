@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+  merge_group:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Check formatting and module files
+        run: |
+          test -z "$(gofmt -l .)"
+          go mod tidy -diff
+      - name: Test against the Realtime Database emulator
+        env:
+          DALGO_RTDB_REQUIRE_EMULATOR: '1'
+        run: |
+          npx --yes firebase-tools@15.22.4 emulators:exec \
+            --project demo-dalgo2rtdb --only database \
+            --config testdata/emulator/firebase.json \
+            'go test -race -count=1 ./... && go vet ./...'
+
+  ci-ok:
+    runs-on: ubuntu-latest
+    if: always()
+    needs: test
+    steps:
+      - env:
+          TEST_RESULT: ${{ needs.test.result }}
+        run: test "$TEST_RESULT" = success
