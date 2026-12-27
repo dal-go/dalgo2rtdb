@@ -38,7 +38,7 @@ if err := db.(dal.WriteSession).Insert(ctx, record.NewRecordWithData(key, &job))
 return db.Get(ctx, record.NewRecordWithData(key, &job))
 ```
 
-Production uses Application Default Credentials. The handle can outlive the constructor's context. Each operation supplies the context for its RTDB request and any token request needed to authorize it. Configure least-privilege credentials and authorize calls in the application. Admin credentials can bypass Firebase Security Rules. A local emulator connection accepts `FIREBASE_DATABASE_EMULATOR_HOST=host:port` and derives the database namespace from the configured HTTPS hostname. An explicit `host:port/?ns=namespace` URL also works and selects that emulator namespace.
+Production uses Application Default Credentials. The handle can outlive the constructor's context. Each operation supplies the context for its RTDB request and any token request needed to authorize it. The adapter disables Google SDK HTTP and credential diagnostics for its connection, including metadata-based credentials, even when the process enables `GOOGLE_SDK_GO_LOGGING_LEVEL`. Configure least-privilege credentials and authorize calls in the application. Admin credentials can bypass Firebase Security Rules. A local emulator connection accepts `FIREBASE_DATABASE_EMULATOR_HOST=host:port` and derives the database namespace from the configured HTTPS hostname. An explicit `host:port/?ns=namespace` URL also works and selects that emulator namespace.
 
 ## Transactions and batches
 
