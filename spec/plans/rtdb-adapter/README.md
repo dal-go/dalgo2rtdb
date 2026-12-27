@@ -126,6 +126,17 @@ For [dal-go/dalgo2rtdb#3](https://github.com/dal-go/dalgo2rtdb/issues/3), supply
 
 For [dal-go/dalgo2rtdb#5](https://github.com/dal-go/dalgo2rtdb/issues/5), connect a handle with explicit cache limits, read a selected record, and pass the same handle to a DALgo transaction. Capture response sizes on unchanged, changed, and conflicting operations. Use a second handle to change overlapping paths and to revoke a scoped handle's grant. Verify the same cache entry cannot satisfy a revoked read. Submit a permitted multi-path update, then repeat with a denied or invalid path and check that none of the second batch persists.
 
+### Task 6: Overlap database-level multi-record reads
+
+**Id:** task-6
+**Verifies:** rtdb-adapter#ac:preserve-ordered-results-with-overlapping-reads
+**Depends-On:** 1, 5
+**Status:** complete
+**Note:** A loopback RTDB emulator transport barrier measured two concurrent scoped reads at a limit of two. The uncached suite passed under the race detector, with vet and pinned golangci-lint also passing.
+**Evidence:** get_multi_emulator_test.go, get_multi_test.go
+
+For [dal-go/dalgo2rtdb#7](https://github.com/dal-go/dalgo2rtdb/issues/7), a consumer configures a concurrency limit and passes its existing records to `GetMulti`. It waits while multiple exact-path HTTP GETs run, then sees the same ordered record updates, missing record markers, and first-error behavior it expects from serial reads. Explicit transport barriers verify that reads overlap within the bound and that cancellation joins outstanding work. The demo emulator verifies cache revalidation and scoped rules on every read. A transactional call continues using its first record's snapshot.
+
 ## Open Questions
 
 Upstream optional capability descriptions for transaction scope and observation are separate from releasing the adapter.

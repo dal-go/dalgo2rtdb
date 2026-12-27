@@ -59,6 +59,10 @@ type Config struct {
 type Options struct {
 	SnapshotCache *SnapshotCacheConfig
 
+	// GetMultiConcurrency limits concurrent reads per database-level GetMulti
+	// call. Zero and one use serial reads. Values up to 32 are supported.
+	GetMultiConcurrency int
+
 	// RulesUID applies a Firebase Security Rules auth override in the emulator.
 	// An empty UID preserves the default admin behavior. A nonempty UID is
 	// refused on production endpoints.
@@ -67,10 +71,11 @@ type Options struct {
 
 type database struct {
 	dal.ConcurrencyAvailable
-	id      string
-	client  *firedb.Client
-	indexes map[string]map[string]bool
-	cache   *snapshotCache
+	id                  string
+	client              *firedb.Client
+	indexes             map[string]map[string]bool
+	cache               *snapshotCache
+	getMultiConcurrency int
 }
 
 var (
@@ -102,6 +107,9 @@ func newDBWithOptions(ctx context.Context, cfg Config, opts Options, base http.R
 	}
 	if strings.TrimSpace(cfg.ID) == "" || strings.TrimSpace(cfg.ProjectID) == "" {
 		return nil, fmt.Errorf("%w: ID and ProjectID are required", ErrInvalidConfig)
+	}
+	if opts.GetMultiConcurrency < 0 || opts.GetMultiConcurrency > maxGetMultiConcurrency {
+		return nil, fmt.Errorf("%w: GetMultiConcurrency must be between zero and %d", ErrInvalidConfig, maxGetMultiConcurrency)
 	}
 	endpoint, emulatorAddr, err := endpointFor(cfg.DatabaseURL, os.Getenv("FIREBASE_DATABASE_EMULATOR_HOST"))
 	if err != nil {
@@ -183,7 +191,10 @@ func newDBWithOptions(ctx context.Context, cfg Config, opts Options, base http.R
 	if err != nil {
 		return nil, backendError(ctx, "initialize database", err)
 	}
-	return dal.NewDB(&database{id: cfg.ID, client: rtdb, indexes: indexes, cache: cache}), nil
+	return dal.NewDB(&database{
+		id: cfg.ID, client: rtdb, indexes: indexes, cache: cache,
+		getMultiConcurrency: opts.GetMultiConcurrency,
+	}), nil
 }
 
 func endpointFor(databaseURL, emulatorHost string) (endpoint, emulatorAddr string, err error) {
@@ -240,14 +251,17 @@ func (d *database) Schema() dal.Schema { return nil }
 func (d *database) Get(ctx context.Context, r record.Record) error {
 	path, err := recordPath(r)
 	if err != nil {
+		return applyRead(r, nil, err)
+	}
+	raw, err := d.read(ctx, path)
+	return applyRead(r, raw, err)
+}
+
+func applyRead(r record.Record, raw json.RawMessage, err error) error {
+	if err != nil {
 		if r != nil {
 			r.SetError(err)
 		}
-		return err
-	}
-	raw, err := d.read(ctx, path)
-	if err != nil {
-		r.SetError(err)
 		return err
 	}
 	return loadRecord(r, raw)
@@ -267,6 +281,9 @@ func (d *database) Exists(ctx context.Context, key *record.Key) (bool, error) {
 }
 
 func (d *database) GetMulti(ctx context.Context, records []record.Record) error {
+	if d.getMultiConcurrency > 1 && len(records) > 1 {
+		return d.getMultiParallel(ctx, records)
+	}
 	return getMulti(ctx, d, records)
 }
 
