@@ -1,0 +1,108 @@
+---
+format: https://specscore.org/feature-specification
+status: Draft
+---
+# Feature: Realtime Database adapter
+
+> [SpecsCore.**Studio**](https://specscore.studio): | [Explore](https://specscore.studio/app/github.com/dal-go/dalgo2rtdb/spec/features/rtdb-adapter?op=explore) | [Edit](https://specscore.studio/app/github.com/dal-go/dalgo2rtdb/spec/features/rtdb-adapter?op=edit) | [Ask question](https://specscore.studio/app/github.com/dal-go/dalgo2rtdb/spec/features/rtdb-adapter?op=ask) | [Request change](https://specscore.studio/app/github.com/dal-go/dalgo2rtdb/spec/features/rtdb-adapter?op=request-change) |
+**Status:** Draft
+**Source Ideas:** —
+
+## Summary
+
+Provide a reusable Go adapter for consumers that need Firebase Realtime Database (RTDB) persistence through an ordinary `dal.DB`. A caller can create a record, load it from a new database handle, and atomically replace its JSON subtree after checking the current value.
+
+Tracked by [dal-go/dalgo2rtdb#1](https://github.com/dal-go/dalgo2rtdb/issues/1). See [DALgo capability assessment](https://github.com/dal-go/dalgo/issues/263) and the [implementation plan](../../plans/rtdb-adapter/README.md).
+
+## Problem
+
+The repository starts with a README and MIT license. DALgo consumers need a durable store and a way to discover a bounded set of records ready for work. RTDB stores a JSON tree. Its transaction at one reference reads and conditionally replaces that reference's complete subtree. DALgo exposes general read and write sessions, so the adapter must enforce the supported scope when executing those operations.
+
+## Behavior
+
+### Connection and identity
+
+#### REQ: dalgo-db
+
+The constructor `NewDB(ctx context.Context, cfg Config) (dal.DB, error)` MUST return a `dal.NewDB`-wrapped backend using the Firebase Admin Go SDK. `Config` carries a logical database ID, Firebase project ID, database instance URL, and optional indexed fields by collection path. Credentials come from Application Default Credentials in deployment. Local integration tests use a demo project and the RTDB emulator. Each handle is scoped to one configured database instance so callers can inject independent instances.
+
+#### REQ: canonical-keys
+
+A DALgo key MUST map to collection segments followed by one string ID. Walk parent keys root-first and append each collection and ID. A collection can explicitly contain multiple slash-separated segments. Thus `games` plus `g7` maps to `/games/g7`, and `history/g7` plus `42` maps to `/history/g7/42`. Use stable digit strings or validated caller-supplied values when constructing collection paths. A key ID is a literal segment. Reject empty, repeated and trailing separators, invalid UTF-8, reserved characters, URI-ambiguous characters, overlong segments, and excessive depth before issuing a request. Canonically equivalent DALgo key shapes identify the same RTDB location. Collision and transaction scope checks use the validated physical path.
+
+### Records and writes
+
+#### REQ: records-and-errors
+
+Use JSON with RTDB tree semantics. Standard Go struct tags apply. Reads MUST preserve supported numeric values and replace the destination rather than leaving stale fields from an earlier read. A missing reference returns `record.ErrRecordNotFound` or a wrapped equivalent, and `Exists` returns false. RTDB treats null as absence and drops null and empty containers from the stored tree. Require record replacements to contain data that survives those semantics, reserving explicit deletion for `Delete`. Document JSON shape limits, the safe integer range, and RTDB's numeric-key array behavior. Reject writes that would lose integer precision or pass backend directives as field names. Duplicate explicit-key create MUST return `record.ErrRecordExists` or a wrapped equivalent. Return stable adapter errors for invalid input, exhausted conflicts, and indeterminate commits. Preserve context cancellation and deadline classification.
+
+#### REQ: single-key-transactions
+
+A read-write transaction MUST bind to its first physical record path. The transaction fetches that snapshot with its ETag, lets the DALgo worker validate and stage mutations, and commits a changed subtree with a conditional PUT at that exact path. A confirmed ETag mismatch reruns the worker against a fresh snapshot within a finite attempt budget. Reads of the bound path see the pinned snapshot plus staged writes. A callback error, scope error, or cancellation observed before commit sends no writes. A second key, including a parent or child, aborts the transaction even if its operation error is ignored. Cross-group requests, independent transactional queries, and unsupported isolation requests return an error wrapping `dal.ErrNotSupported`. Read-only transactions support the same single-key snapshot boundary. Use `TxWithAttempts` for the attempt budget. Transaction workers and record hooks must tolerate re-execution and avoid external side effects. External side effects and application-level monotonic revisions and command deduplication are caller responsibilities.
+
+One conditional attempt writes the pinned snapshot's successor only if the stored ETag still matches. Concurrent child changes underneath that reference can invalidate the ETag. Overlapping unconditional writes can replace committed values afterward. Keep independently written data at disjoint paths. An ETag tracks current content, so an application that needs to distinguish successive versions with the same logical value must store a monotonic revision in that subtree. Handle missing ETags as an error. Distinguish a confirmed conflict from a lost response, retryable transport error, or cancellation during a conditional request. The worker MUST NOT rerun after an indeterminate commit, even if a Firebase SDK transport retry would otherwise turn it into a conflict. The caller resolves uncertainty by rereading persisted state, using a stable command ID when an effect must be applied at most once.
+
+#### REQ: disjoint-batches
+
+Database-level `SetMulti`, `DeleteMulti`, and unconditional field patches use one native RTDB multi-path PATCH per call. Validate the entire batch before making the request. Reject duplicate or ancestor–descendant locations, including overlapping field paths, without writing any records. Set is replacement, Delete is idempotent, and unconditioned Update is a field patch that can create a missing subtree. Support same-key field updates within a transaction and an existence precondition with a single-key conditional update. Field deletion uses `update.DeleteField` or JSON null. Reject server timestamp transforms, update-time preconditions, and conditional writes across multiple records. A multi-record create-only batch is unsupported because a PATCH has no per-path preconditions. Single-record forms of batch calls retain their corresponding single-record semantics. Direct multi-record reads provide independent snapshots.
+
+### Queries and observation
+
+#### REQ: indexed-bounded-query
+
+Accept a DALgo structured records query that selects one collection, compares one indexed numeric child with `<=` and a safe integer literal, orders by that same child ascending, and has a positive limit no greater than 1,000. Use the SDK to transmit `OrderByChild`, a numeric lower bound of −9,007,199,254,740,991, the inclusive upper bound, and `LimitToFirst`. The two bounds exclude null, booleans, strings, and objects. Also accept two comparisons on one indexed string child with an inclusive upper bound and an inclusive or strict lower bound. Push both bounds and the limit to RTDB. The strict lower bound uses the inclusive start immediately above the previous string (previous string plus U+0000), verified against the emulator. Choose a stable, unique ordered string value per record when using that form for continuation. Return results in the indexed field’s ascending order, with RTDB child-key order for ties. Use the typed record factory provided by `SelectIntoRecord`. The operator declares the index in `Config.IndexedFields` and in RTDB rules with `.indexOn` for the same collection path. Missing config or an unsupported query shape MUST fail without a fallback download. The adapter does not provide opaque cursor or offset pagination, collection-group queries, joins, arbitrary scans, projections, or aggregation. A repeated work-discovery query relies on the application removing or moving processed items beyond the due bound.
+
+#### REQ: observation-boundary
+
+Leave DALgo read and write interfaces intact. Browsers can use Firebase subscriptions against authorized projection paths without a corresponding backend subscription. A future adapter-neutral optional watch capability would need a separate contract for initial snapshot, ordered changes with a resume position or resnapshot, cancellation and ownership, and reconnect and terminal errors. The Admin Go RTDB package has no watch API. Track the upstream evaluation separately.
+
+## Acceptance Criteria
+
+### AC: configure-independent-handles (verifies REQ:dalgo-db)
+
+**Given** two connections to independent demo namespaces and a model with a DALgo write invariant
+**When** a valid record is written and read through a newly constructed handle, and an invalid record is submitted
+**Then** only the original namespace contains the valid record, and the invariant prevents the invalid write.
+
+### AC: map-exact-paths (verifies REQ:canonical-keys)
+
+**Given** flat, nested, explicit multi-segment and hostile keys
+**When** they are mapped and used against the emulator
+**Then** valid keys reach their exact node, path aliases compare identically, and invalid keys fail before I/O.
+
+### AC: round-trip-and-classify (verifies REQ:records-and-errors)
+
+**Given** an absent record and a JSON model with nested data
+**When** a caller reads, creates, replaces, attempts duplicate insert, and deletes
+**Then** presence and ordinary errors are classified correctly, reusable destinations contain current values, and precision-losing and null record replacements are rejected.
+
+### AC: replay-only-confirmed-conflicts (verifies REQ:single-key-transactions)
+
+**Given** competing independent connections, deliberate child contention, a worker that rejects an operation, and a response loss after an accepted write
+**When** transactions attempt to update the same record
+**Then** only one successor wins each ETag race, the confirmed loser rereads, cross-key and rejected changes never commit, and ambiguous writes end without worker replay. Exhaustion and cancellation are distinguishable.
+
+### AC: patch-whole-batch (verifies REQ:disjoint-batches)
+
+**Given** disjoint record and field paths and a second batch containing overlapping or malformed paths
+**When** an atomic patch is attempted
+**Then** all valid changes are visible after one request, and the invalid batch leaves the previous data intact.
+
+### AC: limit-at-source (verifies REQ:indexed-bounded-query)
+
+**Given** an indexed collection with numeric, missing, and differently typed child values
+**When** a numeric range and a strict string continuation are requested
+**Then** only the earliest matching records return, with stable tie ordering, and a unique string continuation can reach records with the same deadline on later pages. Unsupported shape and undeclared-index cases fail before a storage read.
+
+### AC: standalone-dalgo-contract (verifies REQ:observation-boundary)
+
+**Given** a consumer using standard DALgo read and write interfaces
+**When** it compiles and runs against the adapter
+**Then** its record storage contract has no Firebase import and requires no new DALgo API.
+
+## Open Questions
+
+An optional cross-provider observation contract remains an upstream evaluation. No upstream change is required for the initial adapter.
+
+---
+*This document follows the https://specscore.org/feature-specification*
