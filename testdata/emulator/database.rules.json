@@ -1,0 +1,9 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "indexed": {".indexOn": ["dueAt", "dueOrder"]},
+    "recovery": {".indexOn": ["dueAt"]},
+    "tied": {".indexOn": ["dueAt"]}
+  }
+}
