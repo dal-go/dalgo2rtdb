@@ -1,10 +1,10 @@
 ---
 format: https://specscore.org/plan-specification
-status: Draft
+status: Executing
 ---
 # Plan: Implement the Realtime Database adapter
 
-**Status:** Draft
+**Status:** Executing
 **Source Feature:** rtdb-adapter
 **Date:** 2026-12-27
 **Owner:** alex
@@ -62,7 +62,7 @@ The formalizable property is that a conditional write with a monotonic revision 
 **Id:** task-1
 **Verifies:** rtdb-adapter#ac:configure-independent-handles, rtdb-adapter#ac:map-exact-paths, rtdb-adapter#ac:round-trip-and-classify
 **Depends-On:** —
-**Status:** planning
+**Status:** in_progress
 
 After discovery and specification review, build the released-dependency connector and JSON codec. Test key isolation and valid and invalid data against the emulator, verify DALgo invariant enforcement, and test fresh clients with separate namespaces. Verify that ancestors containing descendants appear present and that ancestor replacement and deletion remove nested values.
 
@@ -71,7 +71,7 @@ After discovery and specification review, build the released-dependency connecto
 **Id:** task-2
 **Verifies:** rtdb-adapter#ac:replay-only-confirmed-conflicts, rtdb-adapter#ac:patch-whole-batch
 **Depends-On:** 1
-**Status:** planning
+**Status:** in_progress
 
 Exercise deterministic contenders with independent clients. Assert one winner, successful retry against the new snapshot, no effect on abort, and no retry on cancellation, missing ETag, or response loss after a committed write. Count wire dispatches after response loss for conditional and unconditional requests. Check atomic replacement, deletion, rejected overlapping fields, and zero I/O when a trailing record is rejected by the DALgo validation pipeline.
 
@@ -80,9 +80,13 @@ Exercise deterministic contenders with independent clients. Assert one winner, s
 **Id:** task-3
 **Verifies:** rtdb-adapter#ac:limit-at-source, rtdb-adapter#ac:standalone-dalgo-contract
 **Depends-On:** 2
-**Status:** planning
+**Status:** in_progress
 
 Run native indexed queries against mixed values and assert server-side bounds, stable RTDB order for mixed numeric-looking and named keys, and absence of an unbounded fallback. Demonstrate create through DALgo, conditional update, and recovery from a fresh adapter via the bounded query. Add conformance coverage using `dalgotest.RunConformance`, plus documentation, usage examples, and one CI workflow that runs the demo emulator and the Go race and vet checks. Have Claude Opus independently review the exact implementation head. Record the review and executable evidence before a version tag is published.
+
+The initial implementation reviews found issues in staged array shape, ADC cancellation, and JSON key handling. Regression tests cover staged reads after insert, set, and update, token I/O cancellation and recovery on the same handle, and rejection of malformed or duplicate JSON keys. Create after a missing read, shallow existence, explicit reader closure, and intercepted request body closure have executable checks. The README documents recovery from incompatible query rows and how a caller can attach the validated transaction in its callback. Automatic attachment of the validated handle belongs in the DALgo wrapper. See [initial Opus review](https://github.com/dal-go/dalgo2rtdb/commit/09d20265aad0eb8233810a7e53af016655ce41a0#commitcomment-217382385), [initial Sol review](https://github.com/dal-go/dalgo2rtdb/commit/09d20265aad0eb8233810a7e53af016655ce41a0#commitcomment-217382479), and [DALgo context assessment](https://github.com/dal-go/dalgo/issues/263#issuecomment-8113479524).
+
+The follow-up review reproduced a silent deletion when an update carried `dal.Increment`. The pinned core `dal` package defines this transform separately from `record/update`'s `DeleteField` and `ServerTimestamp` sentinels. Regression tests verify that `dal.Increment` and unsupported sentinel uses fail before dispatch, including pointers and nested values. Top-level field deletion remains supported. Follow-up checks also verify redacted read and query failures with a numeric HTTP status and discovery of the committed revision through a fresh handle's bounded query. See [follow-up Sol review](https://github.com/dal-go/dalgo2rtdb/commit/e2be06468f750638a25c4723195f4c04021601c3#commitcomment-217384923) and [follow-up Opus review](https://github.com/dal-go/dalgo2rtdb/commit/e2be06468f750638a25c4723195f4c04021601c3#commitcomment-217384907).
 
 ## Open Questions
 

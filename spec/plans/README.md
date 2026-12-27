@@ -10,7 +10,7 @@ Canonical index of all plans in this repository. Each plan is a single Markdown 
 
 | Plan | Status | Source | Date | Owner |
 |---|---|---|---|---|
-| [rtdb-adapter](rtdb-adapter/README.md) | Draft | rtdb-adapter | 2026-12-27 | alex |
+| [rtdb-adapter](rtdb-adapter/README.md) | Executing | rtdb-adapter | 2026-12-27 | alex |
 
 ## Recently Closed
 
