@@ -1,0 +1,232 @@
+// Package dalgo2rtdb adapts Firebase Realtime Database to DALgo. Its optimistic
+// transactions operate on one record subtree.
+package dalgo2rtdb
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"cloud.google.com/go/auth/credentials"
+	"cloud.google.com/go/auth/httptransport"
+	firebase "firebase.google.com/go/v4"
+	firedb "firebase.google.com/go/v4/db"
+	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
+	"golang.org/x/oauth2"
+	"google.golang.org/api/option"
+)
+
+const maxDepth = 32
+
+var (
+	// ErrInvalidConfig identifies invalid connection or index configuration.
+	ErrInvalidConfig = errors.New("rtdb: invalid configuration")
+	// ErrInvalidKey identifies keys that do not map safely to an RTDB path.
+	ErrInvalidKey = errors.New("rtdb: invalid key")
+	// ErrInvalidData identifies values that cannot safely be read or written.
+	ErrInvalidData = errors.New("rtdb: invalid data")
+	// ErrConflict identifies exhaustion of the confirmed ETag conflict budget.
+	ErrConflict = errors.New("rtdb: transaction conflict")
+	// ErrCommitUnknown means a write may have been accepted. Read authoritative
+	// state before retrying an application operation.
+	ErrCommitUnknown = errors.New("rtdb: commit outcome unknown")
+	// ErrBackend identifies a Firebase operation failure whose details are private.
+	ErrBackend = errors.New("rtdb: backend request failed")
+)
+
+// Config identifies one RTDB instance. Each field index must also exist in the
+// database rules at its collection path. Key-order queries need no declaration.
+type Config struct {
+	ID            string
+	ProjectID     string
+	DatabaseURL   string
+	IndexedFields map[string][]string
+}
+
+type database struct {
+	dal.ConcurrencyAvailable
+	id      string
+	client  *firedb.Client
+	indexes map[string]map[string]bool
+}
+
+var (
+	_ dal.Backend      = (*database)(nil)
+	_ dal.WriteSession = (*database)(nil)
+)
+
+// NewDB returns a DALgo database with a validated dal.WriteSession capability.
+// Production connections use Application Default Credentials. An emulator can
+// be configured with FIREBASE_DATABASE_EMULATOR_HOST or an explicit
+// host:port/?ns=namespace DatabaseURL.
+func NewDB(ctx context.Context, cfg Config) (dal.DB, error) {
+	return newDB(ctx, cfg, http.DefaultTransport)
+}
+
+func newDB(ctx context.Context, cfg Config, base http.RoundTripper) (dal.DB, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(cfg.ID) == "" || strings.TrimSpace(cfg.ProjectID) == "" {
+		return nil, fmt.Errorf("%w: ID and ProjectID are required", ErrInvalidConfig)
+	}
+	endpoint, emulatorAddr, err := endpointFor(cfg.DatabaseURL, os.Getenv("FIREBASE_DATABASE_EMULATOR_HOST"))
+	if err != nil {
+		return nil, err
+	}
+	indexes := make(map[string]map[string]bool, len(cfg.IndexedFields))
+	for collection, fields := range cfg.IndexedFields {
+		if err := validatePath(collection); err != nil || strings.Count(collection, "/") >= maxDepth-1 {
+			return nil, fmt.Errorf("%w: invalid indexed collection", ErrInvalidConfig)
+		}
+		indexes[collection] = make(map[string]bool, len(fields))
+		for _, field := range fields {
+			if err := validatePath(field); err != nil || strings.Count(collection, "/")+strings.Count(field, "/") >= maxDepth-1 {
+				return nil, fmt.Errorf("%w: invalid indexed child", ErrInvalidConfig)
+			}
+			indexes[collection][field] = true
+		}
+	}
+
+	var transport http.RoundTripper = mutationTransport{base: base}
+	if emulatorAddr != "" {
+		transport = &oauth2.Transport{
+			Base:   emulatorTransport{base: transport, address: emulatorAddr},
+			Source: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "owner"}),
+		}
+	} else {
+		// The Cloud auth transport acquires tokens using each request's context.
+		// The instance can outlive setup without detaching request cancellation.
+		authClient, err := httptransport.NewClient(&httptransport.Options{
+			BaseRoundTripper: transport,
+			DetectOpts: &credentials.DetectOptions{
+				Scopes: []string{
+					"https://www.googleapis.com/auth/firebase.database",
+					"https://www.googleapis.com/auth/userinfo.email",
+				},
+				Client: &http.Client{Transport: base, Timeout: 30 * time.Second},
+			},
+		})
+		if err != nil {
+			return nil, backendError(ctx, "initialize ADC", err)
+		}
+		transport = authClient.Transport
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	app, err := firebase.NewApp(ctx, &firebase.Config{ProjectID: cfg.ProjectID, DatabaseURL: endpoint}, option.WithHTTPClient(client))
+	if err != nil {
+		return nil, backendError(ctx, "initialize app", err)
+	}
+	rtdb, err := app.Database(ctx)
+	if err != nil {
+		return nil, backendError(ctx, "initialize database", err)
+	}
+	return dal.NewDB(&database{id: cfg.ID, client: rtdb, indexes: indexes}), nil
+}
+
+func endpointFor(databaseURL, emulatorHost string) (endpoint, emulatorAddr string, err error) {
+	if !strings.HasPrefix(databaseURL, "https://") {
+		explicit, parseErr := url.Parse("http://" + databaseURL)
+		if parseErr != nil || explicit == nil || explicit.User != nil || explicit.Fragment != "" ||
+			(explicit.Path != "/" && explicit.Path != "") || len(explicit.Query()) != 1 {
+			return "", "", fmt.Errorf("%w: expected an HTTPS Firebase URL or host:port/?ns=namespace", ErrInvalidConfig)
+		}
+		return emulatorEndpoint(explicit.Host, explicit.Query().Get("ns"))
+	}
+
+	production, parseErr := url.Parse(databaseURL)
+	if parseErr != nil || production == nil || production.User != nil || production.Fragment != "" ||
+		production.RawQuery != "" || production.ForceQuery || production.Port() != "" ||
+		(production.Path != "" && production.Path != "/") {
+		return "", "", fmt.Errorf("%w: expected a Firebase database instance URL", ErrInvalidConfig)
+	}
+	namespace, domain, ok := strings.Cut(production.Hostname(), ".")
+	if !ok || !namespaceAllowed(namespace) || (domain != "firebaseio.com" &&
+		domain != "firebasedatabase.app" && !strings.HasSuffix(domain, ".firebasedatabase.app")) {
+		return "", "", fmt.Errorf("%w: expected a Firebase database instance hostname", ErrInvalidConfig)
+	}
+	if emulatorHost == "" {
+		return "https://" + production.Host, "", nil
+	}
+	return emulatorEndpoint(emulatorHost, namespace)
+}
+
+func emulatorEndpoint(host, namespace string) (string, string, error) {
+	hostname, port, err := net.SplitHostPort(host)
+	if err != nil || hostname == "" || strings.ContainsAny(hostname, "/?@#%") || !namespaceAllowed(namespace) {
+		return "", "", fmt.Errorf("%w: expected emulator host:port and namespace", ErrInvalidConfig)
+	}
+	portNumber, err := strconv.Atoi(port)
+	if err != nil || portNumber < 1 || portNumber > 65535 {
+		return "", "", fmt.Errorf("%w: invalid emulator port", ErrInvalidConfig)
+	}
+	// The SDK parses a schema-less emulator authority as an opaque URI,
+	// which excludes IP literals. The transport applies the actual authority.
+	return "localhost:" + port + "?ns=" + namespace, host, nil
+}
+
+func namespaceAllowed(name string) bool {
+	return name != "" && strings.Trim(name, "abcdefghijklmnopqrstuvwxyz0123456789-") == ""
+}
+
+func (d *database) ID() string { return d.id }
+
+func (d *database) Adapter() dal.Adapter { return dal.NewAdapter("dalgo2rtdb", "") }
+
+func (d *database) Schema() dal.Schema { return nil }
+
+func (d *database) Get(ctx context.Context, r record.Record) error {
+	path, err := recordPath(r)
+	if err != nil {
+		if r != nil {
+			r.SetError(err)
+		}
+		return err
+	}
+	raw, err := d.read(ctx, path)
+	if err != nil {
+		r.SetError(err)
+		return err
+	}
+	return loadRecord(r, raw)
+}
+
+func (d *database) Exists(ctx context.Context, key *record.Key) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	path, err := keyPath(key)
+	if err != nil {
+		return false, err
+	}
+	var raw json.RawMessage
+	err = d.client.NewRef(path).GetShallow(ctx, &raw)
+	return err == nil && !missing(raw), backendError(ctx, "check existence", err)
+}
+
+func (d *database) GetMulti(ctx context.Context, records []record.Record) error {
+	return getMulti(ctx, d, records)
+}
+
+func getMulti(ctx context.Context, getter dal.Getter, records []record.Record) error {
+	for _, r := range records {
+		if err := getter.Get(ctx, r); err != nil && !record.IsNotFound(err) {
+			return err
+		}
+	}
+	return ctx.Err()
+}

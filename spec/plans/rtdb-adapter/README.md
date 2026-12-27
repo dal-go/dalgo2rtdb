@@ -1,0 +1,111 @@
+---
+format: https://specscore.org/plan-specification
+status: Implemented
+---
+# Plan: Implement the Realtime Database adapter
+
+**Status:** Implemented
+**Source Feature:** rtdb-adapter
+**Date:** 2026-12-27
+**Owner:** alex
+**Supersedes:** —
+
+## Summary
+
+The consumer creates a record through DALgo, starts a new process or sends work to another instance, and reads back the committed record. Two workers contend for the same record. The losing worker rereads the new revision and resolves the caller's command check before it can commit. With no connected consumers submitting updates, a worker can find a bounded batch of due records and resume from persisted state.
+
+Build [the adapter feature](../../features/rtdb-adapter/README.md) under [dal-go/dalgo2rtdb#1](https://github.com/dal-go/dalgo2rtdb/issues/1). The separate [DALgo assessment](https://github.com/dal-go/dalgo/issues/263) tracks upstream capability questions.
+
+## Approach
+
+The current repository is a greenfield module. DALgo and its Go Firestore and Datastore adapters use MIT. Keep the existing MIT license and use module path `github.com/dal-go/dalgo2rtdb`. The latest published versions checked for this design are DALgo `v0.105.6` and Firebase Admin Go SDK `v4.23.0`. That DALgo release exposes the sealed database constructor, writes with invariant enforcement, transaction options, structured queries, and `dalgotest`. A compile-time interface assertion on the backend plus conformance and emulator runs will check usage.
+
+| Approach | Decision |
+| --- | --- |
+| Root or common-ancestor transaction for multiple independent records | Reject. The success case still downloads and replaces the shared subtree and makes unrelated writes contend. |
+| SDK's fixed-callback `Ref.Transaction` | Use its ETag primitives instead. The DALgo callback discovers scope on its first operation, can bind only one record, and needs caller-controlled retry limits, staged reads and writes, and explicit handling of uncertain HTTP outcomes. |
+| ETag compare-and-set on the first exact record followed by retry only on a documented conflict | Adopt. The SDK supplies `GetWithETag` and `SetIfUnchanged`. Bound retries and validate the scope and semantic error before attempting commit. The pinned SDK retries network and 503 outcomes, so guard every mutation at the write transport boundary. Build a scoped ADC HTTP transport in production and use an emulator-only test transport locally. Use request-scoped mutation state to bar additional SDK wire dispatches. Distinguish a confirmed precondition failure from indeterminate completion. |
+| Unconditional atomic PATCH for disjoint record or field changes | Adopt through the validated `db.(dal.WriteSession)` capability provided by `dal.NewDB`. A single native PATCH can span paths. Conditional changes across multiple records are outside this scope. |
+| Scale work discovery by scanning a collection when query translation fails | Reject. Translate a declared indexed numeric or string range and limit to RTDB. Use a numeric lower bound to prevent absent fields consuming early results. A unique ordered string can resume work across records sharing a numeric deadline. |
+| Add server-side watches or a new general storage abstraction | Defer upstream. Consumers can use their intended client subscriptions separately. |
+
+Sources: [Firebase conditional writes and multi-path updates](https://firebase.google.com/docs/database/rest/save-data), [REST query ordering and bounds](https://firebase.google.com/docs/database/rest/retrieve-data), [Firebase emulator configuration](https://firebase.google.com/docs/emulator-suite/connect_rtdb), and [pinned SDK implementation](https://github.com/firebase/firebase-admin-go/tree/v4.23.0/db).
+
+```mermaid
+sequenceDiagram
+    participant App as DALgo worker
+    participant Adapter as dalgo2rtdb
+    participant DB as RTDB record subtree
+    App->>Adapter: RunReadwriteTransaction
+    App->>Adapter: tx.Get(key)
+    Adapter->>DB: GET with ETag
+    DB-->>Adapter: Snapshot and ETag
+    Adapter-->>App: Decode pinned snapshot
+    App->>Adapter: Stage same-key write and return
+    Adapter->>DB: PUT if ETag matches
+    alt accepted
+        DB-->>Adapter: Committed
+    else confirmed precondition failure
+        DB-->>Adapter: 412
+        Adapter->>App: Rerun worker under attempt budget
+    else ambiguous result
+        Adapter-->>App: Return indeterminate commit
+    end
+```
+
+The formalizable property is that a conditional write with a monotonic revision consumes at most one predecessor and rejected attempts have no effect. Express it as a trace of reads, accepted conditional writes, confirmed conflicts, and unknown outcomes. Validate the correspondence using emulator contention and injected transport faults. Treat Firebase's conditional write as an external verified contract for that trace. A proof about abstract compare-and-set alone would provide no independent evidence about the transport implementation.
+
+## Tasks
+
+### Task 1: Connect and map records
+
+**Id:** task-1
+**Verifies:** rtdb-adapter#ac:configure-independent-handles, rtdb-adapter#ac:map-exact-paths, rtdb-adapter#ac:round-trip-and-classify
+**Depends-On:** —
+**Status:** complete
+**Implemented-by:** d25e81d09e0a5ba224c78f32a887f4f70e3251f3
+
+After discovery and specification review, build the released-dependency connector and JSON codec. Test key isolation and valid and invalid data against the emulator, verify DALgo invariant enforcement, and test fresh clients with separate namespaces. Verify that ancestors containing descendants appear present and that ancestor replacement and deletion remove nested values.
+
+### Task 2: Commit conditional and atomic writes
+
+**Id:** task-2
+**Verifies:** rtdb-adapter#ac:replay-only-confirmed-conflicts, rtdb-adapter#ac:patch-whole-batch
+**Depends-On:** 1
+**Status:** complete
+**Implemented-by:** d25e81d09e0a5ba224c78f32a887f4f70e3251f3
+
+Exercise deterministic contenders with independent clients. Assert one winner, successful retry against the new snapshot, no effect on abort, and no retry on cancellation, missing ETag, or response loss after a committed write. Count wire dispatches after response loss for conditional and unconditional requests. Check atomic replacement, deletion, rejected overlapping fields, and zero I/O when a trailing record is rejected by the DALgo validation pipeline.
+
+### Task 3: Query and verify the consumer journey
+
+**Id:** task-3
+**Verifies:** rtdb-adapter#ac:limit-at-source, rtdb-adapter#ac:standalone-dalgo-contract
+**Depends-On:** 2
+**Status:** complete
+**Implemented-by:** d25e81d09e0a5ba224c78f32a887f4f70e3251f3
+
+Run native indexed queries against mixed values and assert server-side bounds, stable RTDB order for mixed numeric-looking and named keys, and absence of an unbounded fallback. Demonstrate create through DALgo, conditional update, and recovery from a fresh adapter via the bounded query. Add conformance coverage using `dalgotest.RunConformance`, plus documentation, usage examples, and one CI workflow that runs the demo emulator and the Go race and vet checks. Have Claude Opus independently review the exact implementation head. Record the review and executable evidence before a version tag is published.
+
+The initial implementation reviews found issues in staged array shape, ADC cancellation, and JSON key handling. Regression tests cover staged reads after insert, set, and update, token I/O cancellation and recovery on the same handle, and rejection of malformed or duplicate JSON keys. Create after a missing read, shallow existence, explicit reader closure, and intercepted request body closure have executable checks. The README documents recovery from incompatible query rows and how a caller can attach the validated transaction in its callback. Automatic attachment of the validated handle belongs in the DALgo wrapper. See [initial Opus review](https://github.com/dal-go/dalgo2rtdb/commit/09d20265aad0eb8233810a7e53af016655ce41a0#commitcomment-217382385), [initial Sol review](https://github.com/dal-go/dalgo2rtdb/commit/09d20265aad0eb8233810a7e53af016655ce41a0#commitcomment-217382479), and [DALgo context assessment](https://github.com/dal-go/dalgo/issues/263#issuecomment-8113479524).
+
+The follow-up review reproduced a silent deletion when an update carried `dal.Increment`. The pinned core `dal` package defines this transform separately from `record/update`'s `DeleteField` and `ServerTimestamp` sentinels. Regression tests verify that `dal.Increment` and unsupported sentinel uses fail before dispatch, including pointers and nested values. Top-level field deletion remains supported. Follow-up checks also verify redacted read and query failures with a numeric HTTP status and discovery of the committed revision through a fresh handle's bounded query. See [follow-up Sol review](https://github.com/dal-go/dalgo2rtdb/commit/e2be06468f750638a25c4723195f4c04021601c3#commitcomment-217384923) and [follow-up Opus review](https://github.com/dal-go/dalgo2rtdb/commit/e2be06468f750638a25c4723195f4c04021601c3#commitcomment-217384907).
+
+Tasks 1–3 were implemented in `d25e81d09e0a5ba224c78f32a887f4f70e3251f3` and integrated into `batch/rtdb`. Both CI jobs passed on that exact head. The final review follow-up records invalid-key read errors on the record, documents the custom marshaler boundary, and gives the ADC deadline test more scheduling time. See [implementation](https://github.com/dal-go/dalgo2rtdb/commit/d25e81d09e0a5ba224c78f32a887f4f70e3251f3), [Sol review](https://github.com/dal-go/dalgo2rtdb/commit/d25e81d09e0a5ba224c78f32a887f4f70e3251f3#commitcomment-217385557), [Opus review](https://github.com/dal-go/dalgo2rtdb/commit/d25e81d09e0a5ba224c78f32a887f4f70e3251f3#commitcomment-217385613), and [hosted CI](https://github.com/dal-go/dalgo2rtdb/actions/runs/52070114574).
+
+```sh
+DALGO_RTDB_REQUIRE_EMULATOR=1 npx --yes firebase-tools@15.22.4 emulators:exec \
+  --project demo-dalgo2rtdb --only database \
+  --config testdata/emulator/firebase.json \
+  'go test -race -count=1 ./... && go vet ./...'
+go mod tidy -diff
+```
+
+The demo emulator exercises conformance, ETag conflicts and indeterminate writes, atomic batches, and bounded recovery through a fresh handle. Production ETag, index, and ordering behavior are outside that verification. The ADC tests use mocked authorized-user credentials.
+
+## Open Questions
+
+Upstream optional capability descriptions for transaction scope and observation are separate from releasing the adapter.
+
+---
+*This document follows the https://specscore.org/plan-specification*
