@@ -115,6 +115,17 @@ The demo emulator exercises conformance, ETag conflicts and indeterminate writes
 
 For [dal-go/dalgo2rtdb#3](https://github.com/dal-go/dalgo2rtdb/issues/3), supply a scoped discard logger to the Cloud auth transport and ADC options. Verify the pinned ADC implementation forwards it when constructing the metadata client. In a separate test process running with Google SDK debug logging enabled, resolve ADC against a local metadata fixture and verify that the synthetic token authorizes an intercepted RTDB request without appearing in process output. Rerun the existing credential cancellation and emulator conformance checks.
 
+### Task 5: Revalidate retained snapshots and exercise scoped emulator rules
+
+**Id:** task-5
+**Verifies:** rtdb-adapter#ac:revalidate-every-retained-snapshot, rtdb-adapter#ac:enforce-emulator-rules
+**Depends-On:** 2, 4
+**Status:** complete
+**Note:** Firebase Tools v15.22.4 passed the RTDB emulator suite with go test -race -count=1 and go vet. Scoped UID tests cover conditional CAS, revoked reads, allowed batches and denied atomic batches.
+**Evidence:** snapshot_emulator_test.go, snapshot_cache_test.go
+
+For [dal-go/dalgo2rtdb#5](https://github.com/dal-go/dalgo2rtdb/issues/5), connect a handle with explicit cache limits, read a selected record, and pass the same handle to a DALgo transaction. Capture response sizes on unchanged, changed, and conflicting operations. Use a second handle to change overlapping paths and to revoke a scoped handle's grant. Verify the same cache entry cannot satisfy a revoked read. Submit a permitted multi-path update, then repeat with a denied or invalid path and check that none of the second batch persists.
+
 ## Open Questions
 
 Upstream optional capability descriptions for transaction scope and observation are separate from releasing the adapter.
