@@ -1,2 +1,119 @@
 # dalgo2rtdb
-Go adapter for Firebase Realtime Database through DALgo
+
+A [DALgo](https://github.com/dal-go/dalgo) adapter for Firebase Realtime Database. It uses the official Firebase Admin Go SDK and returns a standard `dal.DB`.
+
+```sh
+go get github.com/dal-go/dalgo2rtdb
+```
+
+The module requires Go 1.27 or newer. The adapter uses DALgo v0.105.6 and Firebase Admin Go SDK v4.23.0.
+
+## Connect and store records
+
+Construct the database at the composition root and pass `dal.DB` into application code. A distinct handle can connect to each database instance.
+
+```go
+db, err := dalgo2rtdb.NewDB(ctx, dalgo2rtdb.Config{
+    ID:          "jobs",
+    ProjectID:   "my-project",
+    DatabaseURL: "https://my-project-default-rtdb.firebaseio.com",
+    IndexedFields: map[string][]string{
+        "jobs": {"dueAt"},
+    },
+})
+if err != nil {
+    return err
+}
+
+type Job struct {
+    Revision int64 `json:"revision"`
+    DueAt    int64 `json:"dueAt"`
+}
+
+key := record.NewKeyWithID("jobs", "job-1")
+job := Job{Revision: 1, DueAt: time.Now().UnixMilli()}
+if err := db.(dal.WriteSession).Insert(ctx, record.NewRecordWithData(key, &job)); err != nil {
+    return err
+}
+return db.Get(ctx, record.NewRecordWithData(key, &job))
+```
+
+Production uses Application Default Credentials. The handle can outlive the constructor's context. Each operation supplies the context for its RTDB request and any token request needed to authorize it. Configure least-privilege credentials and authorize calls in the application. Admin credentials can bypass Firebase Security Rules. A local emulator connection accepts `FIREBASE_DATABASE_EMULATOR_HOST=host:port` and derives the database namespace from the configured HTTPS hostname. An explicit `host:port/?ns=namespace` URL also works and selects that emulator namespace.
+
+## Transactions and batches
+
+```go
+return db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+    var current Job
+    r := record.NewRecordWithData(key, &current)
+    if err := tx.Get(ctx, r); err != nil {
+        return err
+    }
+    if current.Revision != expectedRevision {
+        return errStaleRevision
+    }
+    current.Revision++
+    return tx.Set(ctx, r)
+})
+```
+
+The first key binds the transaction to one subtree. Reads use its pinned value and see writes staged by the same transaction. Commit uses an ETag compare-and-set. A confirmed conflict reruns the worker against a fresh snapshot, up to five total attempts by default. Change the budget with `dal.TxWithAttempts` (1–25, or 0 for the default). Read-only transactions use one pinned snapshot. Use the default isolation setting.
+
+Return every failed operation from the callback. A second key reaching the adapter aborts the transaction, including parent and child keys. DALgo can reject a write before the adapter sees it. Keep retryable workers and record hooks deterministic and free of external side effects. Include a monotonic revision in a subtree when equal values must remain distinguishable across successive commits. Keep independently written data at disjoint paths. Concurrent child writes can invalidate the parent's ETag, and subsequent unconditional writes can replace previously committed values.
+
+Use the callback's `tx` for transactional operations. If your code retrieves the transaction from its context, call `dal.NewContextWithTransaction(ctx, tx)` inside the callback to attach the handle supplied by DALgo. The DALgo wrapper supplies the validated transaction after the adapter starts the callback.
+
+For unconditional batches, use `db.(dal.WriteSession).SetMulti`, `DeleteMulti`, or `UpdateMulti`. Each emits one atomic PATCH for disjoint paths through DALgo's write-validation pipeline. Empty batches do no I/O. Single-record insert fails with `record.ErrRecordExists` if the key already exists. Supply an explicit string ID. Multi-record conditional insertion, ID generation, cross-group transactions, update-time preconditions, and server transforms are unsupported. `update.DeleteField` deletes a field when supplied as the entire field update value. `update.ServerTimestamp` and either sentinel inside stored JSON return `dal.ErrNotSupported`. Use `dal.WithExistsPrecondition()` for a single-record patch that must fail on a missing record. An unconditional patch can create a partial record. Key-only updates do not validate the whole model. When that invariant matters, read and replace the record within a transaction. To populate an absent record inside a transaction, handle `record.ErrRecordNotFound`, fill the destination, and call `tx.Set` with that record.
+
+### Write outcomes
+
+- `record.IsNotFound(err)` and `record.IsAlreadyExists(err)` distinguish absence and duplicate insert.
+- `errors.Is(err, dal.ErrNotSupported)` identifies out-of-scope capabilities.
+- `errors.Is(err, dalgo2rtdb.ErrConflict)` means the confirmed ETag conflict budget was exhausted.
+- `errors.Is(err, dalgo2rtdb.ErrCommitUnknown)` means a write may have committed. Reread persisted state before retrying an application operation. A post-dispatch cancellation can also match `context.Canceled` or `context.DeadlineExceeded`.
+
+The transport prevents Firebase SDK retries from dispatching a mutation twice after a lost response. Adapter-generated errors omit record values, credential details, and raw SDK response bodies. Treat errors from your own validation or hooks as untrusted data before logging.
+
+## Keys and JSON
+
+A key consists of a collection path and one literal ID. `record.NewKeyWithID("jobs", "job-1")` maps to `/jobs/job-1`. For a child level with no distinct record node at the container, `record.NewKeyWithID("history/job-1", "42")` maps to `/history/job-1/42`. Parent keys append collection and ID segments. Validate dynamic IDs before interpolating them into collection paths. The adapter rejects invalid, empty, reserved, or overlong segments. Each segment may contain at most 768 bytes, and the total tree depth may not exceed 32.
+
+Replacing or deleting a record affects the entire subtree. In an RTDB tree an ancestor also exists when it has descendants. Use disjoint paths for independent lifecycles.
+
+Data is stored using Go JSON tags. A missing node and JSON null have the same RTDB meaning. Null and empty child containers are pruned. A full record must have a stored value. Empty arrays, maps, and null fields may read back as absent. RTDB may return dense numeric-key objects as arrays with null entries for gaps. Transactional reads of staged values use the same shape. Use explicit string field names for maps whose object shape must round-trip. Encoded JSON must use valid UTF-8 and unique child names. Integers must lie in the safe JSON integer range ±9,007,199,254,740,991. Read into a pointer or a non-nil map. Successful reads replace its old contents. Deletes are idempotent. `Exists` fetches only the shallow node, which includes immediate child names for object values.
+
+## Indexed work discovery
+
+Declare the field in `Config.IndexedFields` and configure the same `.indexOn` under the collection in RTDB rules. The example uses an inclusive numeric upper bound. An indexed numeric lower bound excludes missing and nonnumeric values.
+
+```go
+q := dal.From(dal.NewRootCollectionRef("jobs", "")).NewQuery().
+    WhereField("dueAt", dal.LessOrEqual, time.Now().UnixMilli()).
+    OrderBy(dal.AscendingField("dueAt")).
+    Limit(100).
+    SelectIntoRecord(func() record.Record {
+        return record.NewRecordWithIncompleteKey("jobs", reflect.String, &Job{})
+    })
+reader, err := db.ExecuteQueryToRecordsReader(ctx, q)
+```
+
+To continue across equal deadlines, use one unique orderable string per row, for example `fmt.Sprintf("%013d:%s", dueMillis, id)`. Order by that indexed field and use `WhereField(field, dal.GreaterThen, lastValue)` together with `WhereField(field, dal.LessOrEqual, through)`. Use `dal.GreaterOrEqual` for an inclusive lower bound. Keep the range and limit fixed while retrieving a page. For key-order pages, use `OrderBy(dal.Ascending(dal.DocumentID()))` and optionally `StartAfter` or `StartFrom` with a cursor from `dal.NewDocumentIDCursor`. For key-order pages, `reader.Cursor()` returns the last record ID. Key-order scans are indexed automatically.
+
+Request a page limit between 1 and 1,000 records. A strict key continuation can fetch one additional boundary record. Firebase returns whole child subtrees. Use compact records to control read bandwidth and small transaction boundaries to limit the cost of contention and retries. Read selected records with a typed factory, limiting the fields that it decodes when only the index value is needed. General joins, offsets, projections, aggregate queries, and backend watch subscriptions are outside this adapter's scope. Unsupported queries have no full-collection fallback.
+
+A malformed row or a foreign key that violates the adapter's path rules fails its page. To recover, inspect the affected collection and query range with authorized Firebase tooling, then repair or remove the incompatible row before retrying the same page. This preserves pagination without silently omitting rows.
+
+## Verification
+
+A local Firebase CLI and Java runtime are required for integration tests. Run from the repository root:
+
+```sh
+DALGO_RTDB_REQUIRE_EMULATOR=1 firebase emulators:exec \
+  --project demo-dalgo2rtdb --only database \
+  --config testdata/emulator/firebase.json \
+  'go test -race -count=1 ./... && go vet ./...'
+```
+
+The suite runs DALgo conformance checks, independent-client contention, fault injection, atomic batch verification, and bounded indexed and key-ordered queries against the demo database. The test runner tears the emulator down after the tests.
+
+[Adapter specification](spec/features/rtdb-adapter/README.md) · [MIT License](LICENSE)
