@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -106,14 +107,19 @@ func newDB(ctx context.Context, cfg Config, base http.RoundTripper) (dal.DB, err
 	} else {
 		// The Cloud auth transport acquires tokens using each request's context.
 		// The instance can outlive setup without detaching request cancellation.
+		// A nil SDK logger can inherit process debug logging and emit
+		// credential responses, including from the ADC metadata client.
+		logger := slog.New(slog.DiscardHandler)
 		authClient, err := httptransport.NewClient(&httptransport.Options{
 			BaseRoundTripper: transport,
+			Logger:           logger,
 			DetectOpts: &credentials.DetectOptions{
 				Scopes: []string{
 					"https://www.googleapis.com/auth/firebase.database",
 					"https://www.googleapis.com/auth/userinfo.email",
 				},
 				Client: &http.Client{Transport: base, Timeout: 30 * time.Second},
+				Logger: logger,
 			},
 		})
 		if err != nil {

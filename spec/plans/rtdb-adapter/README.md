@@ -101,7 +101,19 @@ DALGO_RTDB_REQUIRE_EMULATOR=1 npx --yes firebase-tools@15.22.4 emulators:exec \
 go mod tidy -diff
 ```
 
-The demo emulator exercises conformance, ETag conflicts and indeterminate writes, atomic batches, and bounded recovery through a fresh handle. Production ETag, index, and ordering behavior are outside that verification. The ADC tests use mocked authorized-user credentials.
+The demo emulator exercises conformance, ETag conflicts and indeterminate writes, atomic batches, and bounded recovery through a fresh handle. Production ETag, index, and ordering behavior are outside that verification. The ADC tests use mocked authorized-user credentials for cancellation and a local metadata fixture for credential diagnostics.
+
+### Task 4: Keep ADC diagnostics private
+
+**Id:** task-4
+**Verifies:** rtdb-adapter#ac:keep-adc-tokens-private
+**Depends-On:** 1
+**Status:** complete
+**Implemented-by:** 19253c1fe904f8855a4b53b8cac0297310e619a4
+**Note:** The reviewed head passed the metadata diagnostic regression, ADC cancellation, and Firebase emulator conformance under the race detector, plus go vet.
+**Evidence:** https://github.com/dal-go/dalgo2rtdb/commit/19253c1fe904f8855a4b53b8cac0297310e619a4#commitcomment-217393918, https://github.com/dal-go/dalgo2rtdb/commit/19253c1fe904f8855a4b53b8cac0297310e619a4#commitcomment-217393893
+
+For [dal-go/dalgo2rtdb#3](https://github.com/dal-go/dalgo2rtdb/issues/3), supply a scoped discard logger to the Cloud auth transport and ADC options. Verify the pinned ADC implementation forwards it when constructing the metadata client. In a separate test process running with Google SDK debug logging enabled, resolve ADC against a local metadata fixture and verify that the synthetic token authorizes an intercepted RTDB request without appearing in process output. Rerun the existing credential cancellation and emulator conformance checks.
 
 ## Open Questions
 
