@@ -30,11 +30,19 @@ The constructor `NewDB(ctx context.Context, cfg Config) (dal.DB, error)` MUST re
 
 The adapter MUST disable HTTP and credential diagnostics for its Google SDK clients, including the metadata client created by ADC. This applies when the host process enables `GOOGLE_SDK_GO_LOGGING_LEVEL`. The adapter MUST leave the process logging configuration unchanged.
 
+#### REQ: emulator-rules-identity
+
+The emulator prototype MAY construct a separate database handle with an explicit service UID using Firebase Admin Go's database auth variable override. Reject the option for a production endpoint and reject any outgoing emulator request that has lost the exact override. Without this option, existing authentication behavior is preserved. Exercise the rules for reads, conditional writes, validation, and atomic multi-path writes through that handle.
+
 #### REQ: canonical-keys
 
 A DALgo key MUST map to collection segments followed by one string ID. Walk parent keys root-first and append each collection and ID. A collection can explicitly contain multiple slash-separated segments. Thus `games` plus `g7` maps to `/games/g7`, and `history/g7` plus `42` maps to `/history/g7/42`. Use stable digit strings or validated caller-supplied values when constructing collection paths. A key ID is a literal segment. Reject empty, repeated and trailing separators, invalid UTF-8, reserved characters, URI-ambiguous characters, overlong segments, and excessive depth before issuing a request. Canonically equivalent DALgo key shapes identify the same RTDB location. Collision and transaction scope checks use the validated physical path. When descendants exist, their ancestor can also appear present. Replacing or deleting the ancestor replaces or deletes all of its descendants. Use disjoint paths for records with independent lifecycles.
 
 ### Records and writes
+
+#### REQ: revalidated-snapshot-cache
+
+For [dal-go/dalgo2rtdb#5](https://github.com/dal-go/dalgo2rtdb/issues/5), callers MAY opt in to a per-handle cache for plain record reads and transaction snapshot reads. The caller specifies positive retained-entry and byte limits, expiry since the last full snapshot, and optionally a predicate over canonical record paths. The cache keeps each exact JSON snapshot with its server-issued ETag. Every cache hit MUST revalidate the exact path and tag using Firebase's conditional GET. Reuse the snapshot only on HTTP 304. A changed response supplies the next snapshot and tag. Cancellation, backend errors, and missing ETags return errors. No cached data is returned in those cases. The cache is never shared between handles, and transactions keep their existing pinned snapshot and conditional write semantics. Writes, including successful compare-and-set, never populate the cache. Query and standalone existence reads retain their current wire behavior. With the cache disabled, all requests retain their current behavior.
 
 #### REQ: records-and-errors
 
@@ -73,6 +81,18 @@ Leave DALgo read and write interfaces intact. Browsers can use Firebase subscrip
 **Given** SDK debug logging is enabled and ADC is served by an isolated metadata fixture
 **When** a production-configured handle obtains an access token and authorizes an RTDB request
 **Then** the token reaches the request and is absent from process output, and the logging setting is preserved.
+
+### AC: enforce-emulator-rules (verifies REQ:emulator-rules-identity)
+
+**Given** independent admin and scoped handles and demo rules allowing the UID to read and write selected records
+**When** a scoped handle reads and updates an allowed record, attempts a disallowed conditional write, and sends allowed and denied multi-path patches
+**Then** allowed operations succeed, forbidden operations fail, a rejected patch changes none of its records, and another handle or a revoked UID grant cannot reuse the scoped snapshot.
+
+### AC: revalidate-every-retained-snapshot (verifies REQ:revalidated-snapshot-cache)
+
+**Given** a bounded cache with a path selector and an independently writable subtree
+**When** a caller reads that record and a transaction reads it again, including after descendant or ancestor changes, expiry, authorization loss, and cancellation
+**Then** a matching conditional response avoids transferring the snapshot, changed data reaches the caller, expired or evicted entries trigger a full read, and a failed revalidation cannot expose cached content. Concurrent cache access and transaction conflicts preserve the same read and write guarantees.
 
 ### AC: map-exact-paths (verifies REQ:canonical-keys)
 

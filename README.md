@@ -40,6 +40,33 @@ return db.Get(ctx, record.NewRecordWithData(key, &job))
 
 Production uses Application Default Credentials. The handle can outlive the constructor's context. Each operation supplies the context for its RTDB request and any token request needed to authorize it. The adapter disables Google SDK HTTP and credential diagnostics for its connection, including metadata-based credentials, even when the process enables `GOOGLE_SDK_GO_LOGGING_LEVEL`. Configure least-privilege credentials and authorize calls in the application. Admin credentials can bypass Firebase Security Rules. A local emulator connection accepts `FIREBASE_DATABASE_EMULATOR_HOST=host:port` and derives the database namespace from the configured HTTPS hostname. An explicit `host:port/?ns=namespace` URL also works and selects that emulator namespace.
 
+## Revalidate retained snapshots
+
+Use `NewDBWithOptions` to opt in when a handle repeatedly reads large, frequently unchanged record subtrees.
+
+```go
+db, err := dalgo2rtdb.NewDBWithOptions(ctx, cfg, dalgo2rtdb.Options{
+    SnapshotCache: &dalgo2rtdb.SnapshotCacheConfig{
+        MaxEntries: 64,
+        MaxBytes:   4 << 20,
+        TTL:        time.Minute,
+        IncludePath: func(path string) bool {
+            return strings.HasPrefix(path, "jobs/")
+        },
+    },
+})
+```
+
+Each selected path shares its server-issued ETag and JSON snapshot between ordinary `Get` calls and transactional snapshot reads on that handle. Every snapshot acquisition still checks with Firebase. A matching ETag returns HTTP 304 with no response body. A changed ETag returns the current body and validator. Errors and cancellations are returned to the caller. A transaction already bound to the path continues using its pinned snapshot.
+
+The limits cover retained entries and the bytes used by their path, ETag, and JSON buffer. A full snapshot starts its TTL. An expired entry is discarded when next accessed, and capacity pressure evicts the least recently used entry. Omit `IncludePath` to select all record paths. The predicate receives the validated path without a leading slash and must be pure and safe to call concurrently. Standalone existence and query reads retain their existing request behavior.
+
+A preflight `Get` can warm the cache for a subsequent transaction. That transaction still makes one request to revalidate its first snapshot, and a successful commit is followed by a full response on the next read when the subtree changed. With Firebase Admin Go SDK v4.23.0 and Firebase Tools v15.22.4, an emulator test measured a 4,108-byte cold response and a 0-byte unchanged transaction response. Conditional PUT echoed the full committed JSON and omitted its ETag. The emulator rejected `print=silent` combined with `If-Match`. A future API that lets a verified preflight snapshot feed a compare-and-set would need a separate DALgo capability contract for ownership, authorization, conflicts, and retries.
+
+## Test with a scoped rules identity
+
+For emulator-only rules testing, set `Options.RulesUID` to the UID your test rules expect in `auth.uid`. This passes a database auth variable override through the Firebase Admin SDK. The adapter verifies the override before each emulator request leaves the client. A nonempty UID on a production endpoint returns `ErrInvalidConfig`. Create a separate default handle when your fixture needs admin setup. [Firebase Admin database authentication](https://firebase.google.com/docs/database/admin/start#authenticate-with-limited-privileges)
+
 ## Transactions and batches
 
 ```go

@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"cloud.google.com/go/auth/credentials"
 	"cloud.google.com/go/auth/httptransport"
@@ -53,11 +55,22 @@ type Config struct {
 	IndexedFields map[string][]string
 }
 
+// Options enables optional behavior for a single RTDB database handle.
+type Options struct {
+	SnapshotCache *SnapshotCacheConfig
+
+	// RulesUID applies a Firebase Security Rules auth override in the emulator.
+	// An empty UID preserves the default admin behavior. A nonempty UID is
+	// refused on production endpoints.
+	RulesUID string
+}
+
 type database struct {
 	dal.ConcurrencyAvailable
 	id      string
 	client  *firedb.Client
 	indexes map[string]map[string]bool
+	cache   *snapshotCache
 }
 
 var (
@@ -70,10 +83,20 @@ var (
 // be configured with FIREBASE_DATABASE_EMULATOR_HOST or an explicit
 // host:port/?ns=namespace DatabaseURL.
 func NewDB(ctx context.Context, cfg Config) (dal.DB, error) {
-	return newDB(ctx, cfg, http.DefaultTransport)
+	return NewDBWithOptions(ctx, cfg, Options{})
+}
+
+// NewDBWithOptions constructs a database handle with optional per-handle
+// snapshot revalidation or an emulator Security Rules identity.
+func NewDBWithOptions(ctx context.Context, cfg Config, opts Options) (dal.DB, error) {
+	return newDBWithOptions(ctx, cfg, opts, http.DefaultTransport)
 }
 
 func newDB(ctx context.Context, cfg Config, base http.RoundTripper) (dal.DB, error) {
+	return newDBWithOptions(ctx, cfg, Options{}, base)
+}
+
+func newDBWithOptions(ctx context.Context, cfg Config, opts Options, base http.RoundTripper) (dal.DB, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -83,6 +106,25 @@ func newDB(ctx context.Context, cfg Config, base http.RoundTripper) (dal.DB, err
 	endpoint, emulatorAddr, err := endpointFor(cfg.DatabaseURL, os.Getenv("FIREBASE_DATABASE_EMULATOR_HOST"))
 	if err != nil {
 		return nil, err
+	}
+	cache, err := newSnapshotCache(opts.SnapshotCache)
+	if err != nil {
+		return nil, err
+	}
+	firebaseConfig := firebase.Config{ProjectID: cfg.ProjectID, DatabaseURL: endpoint}
+	var authOverride string
+	if uid := opts.RulesUID; uid != "" {
+		if emulatorAddr == "" || !utf8.ValidString(uid) || utf8.RuneCountInString(uid) > 128 ||
+			strings.TrimSpace(uid) != uid || strings.ContainsFunc(uid, unicode.IsControl) {
+			return nil, fmt.Errorf("%w: invalid emulator Security Rules UID or endpoint", ErrInvalidConfig)
+		}
+		override := map[string]any{"uid": uid}
+		firebaseConfig.AuthOverride = &override
+		encoded, err := json.Marshal(override)
+		if err != nil {
+			return nil, fmt.Errorf("%w: invalid emulator Security Rules override", ErrInvalidConfig)
+		}
+		authOverride = string(encoded)
 	}
 	indexes := make(map[string]map[string]bool, len(cfg.IndexedFields))
 	for collection, fields := range cfg.IndexedFields {
@@ -101,7 +143,7 @@ func newDB(ctx context.Context, cfg Config, base http.RoundTripper) (dal.DB, err
 	var transport http.RoundTripper = mutationTransport{base: base}
 	if emulatorAddr != "" {
 		transport = &oauth2.Transport{
-			Base:   emulatorTransport{base: transport, address: emulatorAddr},
+			Base:   emulatorTransport{base: transport, address: emulatorAddr, authOverride: authOverride},
 			Source: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "owner"}),
 		}
 	} else {
@@ -133,7 +175,7 @@ func newDB(ctx context.Context, cfg Config, base http.RoundTripper) (dal.DB, err
 	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}}
-	app, err := firebase.NewApp(ctx, &firebase.Config{ProjectID: cfg.ProjectID, DatabaseURL: endpoint}, option.WithHTTPClient(client))
+	app, err := firebase.NewApp(ctx, &firebaseConfig, option.WithHTTPClient(client))
 	if err != nil {
 		return nil, backendError(ctx, "initialize app", err)
 	}
@@ -141,7 +183,7 @@ func newDB(ctx context.Context, cfg Config, base http.RoundTripper) (dal.DB, err
 	if err != nil {
 		return nil, backendError(ctx, "initialize database", err)
 	}
-	return dal.NewDB(&database{id: cfg.ID, client: rtdb, indexes: indexes}), nil
+	return dal.NewDB(&database{id: cfg.ID, client: rtdb, indexes: indexes, cache: cache}), nil
 }
 
 func endpointFor(databaseURL, emulatorHost string) (endpoint, emulatorAddr string, err error) {

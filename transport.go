@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 
+	firedb "firebase.google.com/go/v4/db"
 	"firebase.google.com/go/v4/errorutils"
 )
 
@@ -111,6 +113,10 @@ func mutate[T any](ctx context.Context, action func(context.Context) (T, error))
 }
 
 func (d *database) read(ctx context.Context, path string) (json.RawMessage, error) {
+	if d.cache.includes(path) {
+		value, err := d.revalidateSnapshot(ctx, path)
+		return value.raw, err
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -120,18 +126,63 @@ func (d *database) read(ctx context.Context, path string) (json.RawMessage, erro
 }
 
 func (d *database) readSnapshot(ctx context.Context, path string) (json.RawMessage, string, error) {
+	if d.cache.includes(path) {
+		value, err := d.revalidateSnapshot(ctx, path)
+		return value.raw, value.etag, err
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, "", err
 	}
+	value, err := d.fetchSnapshot(ctx, d.client.NewRef(path))
+	return value.raw, value.etag, err
+}
+
+// specscore:implements https://specscore.org/github.com/dal-go/dalgo2rtdb/spec/features/rtdb-adapter#req:revalidated-snapshot-cache
+func (d *database) revalidateSnapshot(ctx context.Context, path string) (snapshot, error) {
+	if err := ctx.Err(); err != nil {
+		return snapshot{}, err
+	}
+	ref := d.client.NewRef(path)
+	previous, found := d.cache.get(path)
+	if !found {
+		value, err := d.fetchSnapshot(ctx, ref)
+		if err == nil {
+			d.cache.put(path, value)
+		}
+		return value, err
+	}
 	var raw json.RawMessage
-	etag, err := d.client.NewRef(path).GetWithETag(ctx, &raw)
+	changed, etag, err := ref.GetIfChanged(ctx, previous.etag, &raw)
 	if err != nil {
-		return nil, "", backendError(ctx, "read conditional snapshot", err)
+		return snapshot{}, backendError(ctx, "revalidate conditional snapshot", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return snapshot{}, err
+	}
+	if !changed {
+		return previous, nil
 	}
 	if etag == "" {
-		return nil, "", fmt.Errorf("%w: missing ETag", ErrBackend)
+		return snapshot{}, fmt.Errorf("%w: missing ETag", ErrBackend)
 	}
-	return raw, etag, nil
+	value := snapshot{raw: raw, etag: etag}
+	d.cache.put(path, value)
+	return value, nil
+}
+
+func (d *database) fetchSnapshot(ctx context.Context, ref *firedb.Ref) (snapshot, error) {
+	var raw json.RawMessage
+	etag, err := ref.GetWithETag(ctx, &raw)
+	if err != nil {
+		return snapshot{}, backendError(ctx, "read conditional snapshot", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return snapshot{}, err
+	}
+	if etag == "" {
+		return snapshot{}, fmt.Errorf("%w: missing ETag", ErrBackend)
+	}
+	return snapshot{raw: raw, etag: etag}, nil
 }
 
 func (d *database) replaceIfUnchanged(ctx context.Context, path, etag string, value json.RawMessage) (bool, error) {
@@ -141,11 +192,20 @@ func (d *database) replaceIfUnchanged(ctx context.Context, path, etag string, va
 }
 
 type emulatorTransport struct {
-	base    http.RoundTripper
-	address string
+	base         http.RoundTripper
+	address      string
+	authOverride string
 }
 
+// specscore:implements https://specscore.org/github.com/dal-go/dalgo2rtdb/spec/features/rtdb-adapter#req:emulator-rules-identity
 func (t emulatorTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if t.authOverride != "" {
+		query, err := url.ParseQuery(req.URL.RawQuery)
+		overrides := query["auth_variable_override"]
+		if err != nil || len(overrides) != 1 || overrides[0] != t.authOverride {
+			return rejectRequest(req, fmt.Errorf("%w: missing or invalid Security Rules override", ErrBackend))
+		}
+	}
 	local := req.Clone(req.Context())
 	local.URL.Host = t.address
 	local.Host = t.address
