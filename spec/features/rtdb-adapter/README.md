@@ -26,6 +26,10 @@ The repository starts with a README and MIT license. DALgo consumers need a dura
 
 The constructor `NewDB(ctx context.Context, cfg Config) (dal.DB, error)` MUST return a `dal.NewDB`-wrapped backend using the Firebase Admin Go SDK. `Config` carries a logical database ID, Firebase project ID, database instance URL, and optional indexed fields by collection path. Credentials come from Application Default Credentials in deployment. Local integration tests use a demo project and the RTDB emulator. Each handle is scoped to one configured database instance so callers can inject independent instances. Admin credentials can bypass RTDB Security Rules. Deploy with the least privilege needed and authorize each operation before calling the adapter. Adapter-generated errors must exclude record values and credentials. DALgo validation and hook errors come from caller code and pass through unchanged.
 
+#### REQ: private-auth-diagnostics
+
+The adapter MUST disable HTTP and credential diagnostics for its Google SDK clients, including the metadata client created by ADC. This applies when the host process enables `GOOGLE_SDK_GO_LOGGING_LEVEL`. The adapter MUST leave the process logging configuration unchanged.
+
 #### REQ: canonical-keys
 
 A DALgo key MUST map to collection segments followed by one string ID. Walk parent keys root-first and append each collection and ID. A collection can explicitly contain multiple slash-separated segments. Thus `games` plus `g7` maps to `/games/g7`, and `history/g7` plus `42` maps to `/history/g7/42`. Use stable digit strings or validated caller-supplied values when constructing collection paths. A key ID is a literal segment. Reject empty, repeated and trailing separators, invalid UTF-8, reserved characters, URI-ambiguous characters, overlong segments, and excessive depth before issuing a request. Canonically equivalent DALgo key shapes identify the same RTDB location. Collision and transaction scope checks use the validated physical path. When descendants exist, their ancestor can also appear present. Replacing or deleting the ancestor replaces or deletes all of its descendants. Use disjoint paths for records with independent lifecycles.
@@ -63,6 +67,12 @@ Leave DALgo read and write interfaces intact. Browsers can use Firebase subscrip
 **Given** two connections to independent demo namespaces and a model with a DALgo write invariant
 **When** a valid record is written and read through a newly constructed handle, and an invalid record is submitted
 **Then** only the original namespace contains the valid record, and the invariant prevents the invalid write.
+
+### AC: keep-adc-tokens-private (verifies REQ:private-auth-diagnostics)
+
+**Given** SDK debug logging is enabled and ADC is served by an isolated metadata fixture
+**When** a production-configured handle obtains an access token and authorizes an RTDB request
+**Then** the token reaches the request and is absent from process output, and the logging setting is preserved.
 
 ### AC: map-exact-paths (verifies REQ:canonical-keys)
 

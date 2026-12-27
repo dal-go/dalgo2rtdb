@@ -1,10 +1,10 @@
 ---
 format: https://specscore.org/plan-specification
-status: Implemented
+status: Executing
 ---
 # Plan: Implement the Realtime Database adapter
 
-**Status:** Implemented
+**Status:** Executing
 **Source Feature:** rtdb-adapter
 **Date:** 2026-12-27
 **Owner:** alex
@@ -102,6 +102,16 @@ go mod tidy -diff
 ```
 
 The demo emulator exercises conformance, ETag conflicts and indeterminate writes, atomic batches, and bounded recovery through a fresh handle. Production ETag, index, and ordering behavior are outside that verification. The ADC tests use mocked authorized-user credentials.
+
+### Task 4: Keep ADC diagnostics private
+
+**Id:** task-4
+**Verifies:** rtdb-adapter#ac:keep-adc-tokens-private
+**Depends-On:** 1
+**Status:** in_progress
+**Note:** Local metadata regression, credential cancellation, race, vet, and emulator conformance passed. Independent review is pending.
+
+For [dal-go/dalgo2rtdb#3](https://github.com/dal-go/dalgo2rtdb/issues/3), supply a scoped discard logger to the Cloud auth transport and ADC options. Verify the pinned ADC implementation forwards it when constructing the metadata client. In a separate test process running with Google SDK debug logging enabled, resolve ADC against a local metadata fixture and verify that the synthetic token authorizes an intercepted RTDB request without appearing in process output. Rerun the existing credential cancellation and emulator conformance checks.
 
 ## Open Questions
 

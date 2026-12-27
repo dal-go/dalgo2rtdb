@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -170,6 +172,70 @@ func TestADCOperationContext(t *testing.T) {
 				t.Fatalf("RTDB requests %d, token requests %d", operationCalls, tokenCalls)
 			}
 		})
+	}
+}
+
+func TestADCMetadataDiagnostics(t *testing.T) {
+	const (
+		childEnv = "DALGO_RTDB_TEST_METADATA_CHILD"
+		logEnv   = "GOOGLE_SDK_GO_LOGGING_LEVEL"
+		token    = "synthetic-dalgo-metadata-token"
+	)
+
+	if os.Getenv(childEnv) != "1" {
+		// Metadata availability is cached in the SDK. Start a fresh process
+		// with debug logging enabled before any SDK code runs.
+		executable, err := os.Executable()
+		must(t, err)
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, executable, "-test.run=^TestADCMetadataDiagnostics$")
+		cmd.Env = append(os.Environ(), childEnv+"=1", logEnv+"=debug")
+		output, err := cmd.CombinedOutput()
+		if strings.Contains(string(output), token) {
+			t.Fatal("SDK diagnostics emitted a metadata access token")
+		}
+		if err != nil {
+			t.Fatalf("isolated metadata ADC test failed: %v", err)
+		}
+		return
+	}
+
+	// Prevent selection of either a real credential file or a real metadata
+	// endpoint. The fake server is the only network endpoint used.
+	credentialHome := t.TempDir()
+	t.Setenv("HOME", credentialHome)
+	t.Setenv("APPDATA", credentialHome)
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "")
+	t.Setenv("FIREBASE_DATABASE_EMULATOR_HOST", "")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path != "/computeMetadata/v1/instance/service-accounts/default/token" ||
+			req.Header.Get("Metadata-Flavor") != "Google" {
+			http.NotFound(w, req)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if _, err := fmt.Fprintf(w, `{"access_token":%q,"token_type":"Bearer","expires_in":3600}`, token); err != nil {
+			t.Error("could not write fixture metadata response")
+		}
+	}))
+	defer server.Close()
+	t.Setenv("GCE_METADATA_HOST", strings.TrimPrefix(server.URL, "http://"))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	db, err := newDB(ctx, Config{
+		ID: "test", ProjectID: "demo-test", DatabaseURL: "https://demo-test.firebaseio.com",
+	}, rtFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host != "demo-test.firebaseio.com" || req.Header.Get("Authorization") != "Bearer "+token {
+			return nil, errors.New("RTDB request did not use fixture metadata ADC")
+		}
+		return jsonResponse(req, `true`), nil
+	}))
+	must(t, err)
+	exists(t, ctx, db, key("test", "adc"), true)
+	if os.Getenv(logEnv) != "debug" {
+		t.Fatal("adapter changed the process SDK logging configuration")
 	}
 }
 
