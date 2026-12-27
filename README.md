@@ -82,6 +82,8 @@ Replacing or deleting a record affects the entire subtree. In an RTDB tree an an
 
 Data is stored using Go JSON tags. A missing node and JSON null have the same RTDB meaning. Null and empty child containers are pruned. A full record must have a stored value. Empty arrays, maps, and null fields may read back as absent. RTDB may return dense numeric-key objects as arrays with null entries for gaps. Transactional reads of staged values use the same shape. Use explicit string field names for maps whose object shape must round-trip. Encoded JSON must use valid UTF-8 and unique child names.
 
+Custom JSON marshalers must emit only stored data. The adapter sees the resulting JSON, so it cannot identify DALgo update commands that a custom marshaler has already encoded.
+
 Writes accept numbers within ±9,007,199,254,740,991, including floating-point values in that range. A transactional field update validates the entire snapshot before replacing it, so an out-of-range stored number anywhere in the record prevents that write. Numbers decoded into `any` fields or `map[string]any` values use `json.Number`.
 
 Read into a pointer or a non-nil map. Successful reads replace its old contents. Outside a transaction, `GetMulti` makes one sequential request per record, with independent snapshots. Deletes are idempotent. `Exists` fetches only the shallow node, which includes immediate child names for object values.
