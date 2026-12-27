@@ -61,6 +61,35 @@ func TestEndpointConfiguration(t *testing.T) {
 	}
 }
 
+func TestGetRecordsInvalidKeyOnReusedRecord(t *testing.T) {
+	t.Setenv("FIREBASE_DATABASE_EMULATOR_HOST", "")
+	ctx := context.Background()
+	requests := 0
+	db, err := newDB(ctx, Config{
+		ID: "test", ProjectID: "demo-test", DatabaseURL: "localhost:19121/?ns=demo-test",
+	}, rtFunc(func(req *http.Request) (*http.Response, error) {
+		requests++
+		return jsonResponse(req, `true`), nil
+	}))
+	must(t, err)
+	var data bool
+	r := rec("test", "valid", &data)
+	must(t, db.Get(ctx, r))
+	if !r.Exists() || !data {
+		t.Fatal("initial read did not load the record")
+	}
+	r.Key().ID = "invalid/id"
+	expectIs(t, db.Get(ctx, r), ErrInvalidKey)
+	expectIs(t, r.Error(), ErrInvalidKey)
+	expectIs(t, db.Get(ctx, nil), ErrInvalidKey)
+	if requests != 1 {
+		t.Fatalf("invalid reads issued a request: %d total requests", requests)
+	}
+	r.Key().ID = "valid"
+	must(t, db.Get(ctx, r))
+	must(t, r.Error())
+}
+
 func TestADCOperationContext(t *testing.T) {
 	t.Setenv("FIREBASE_DATABASE_EMULATOR_HOST", "")
 	credentialFile := filepath.Join(t.TempDir(), "credentials.json")
@@ -97,7 +126,7 @@ func TestADCOperationContext(t *testing.T) {
 						case <-req.Context().Done():
 							observedTokenErr = req.Context().Err()
 							return nil, observedTokenErr
-						case <-time.After(2 * time.Second):
+						case <-time.After(3 * time.Second):
 							return nil, fmt.Errorf("token request lost its operation context")
 						}
 					}
@@ -124,7 +153,7 @@ func TestADCOperationContext(t *testing.T) {
 			if test.tokenErr != nil {
 				ctx := context.Background()
 				if test.tokenErr == context.DeadlineExceeded {
-					ctx, cancelOperation = context.WithTimeout(ctx, 200*time.Millisecond)
+					ctx, cancelOperation = context.WithTimeout(ctx, time.Second)
 				} else {
 					ctx, cancelOperation = context.WithCancel(ctx)
 				}

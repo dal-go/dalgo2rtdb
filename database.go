@@ -192,6 +192,9 @@ func (d *database) Schema() dal.Schema { return nil }
 func (d *database) Get(ctx context.Context, r record.Record) error {
 	path, err := recordPath(r)
 	if err != nil {
+		if r != nil {
+			r.SetError(err)
+		}
 		return err
 	}
 	raw, err := d.read(ctx, path)
