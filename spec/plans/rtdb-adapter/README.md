@@ -137,6 +137,21 @@ For [dal-go/dalgo2rtdb#5](https://github.com/dal-go/dalgo2rtdb/issues/5), connec
 
 For [dal-go/dalgo2rtdb#7](https://github.com/dal-go/dalgo2rtdb/issues/7), a consumer configures a concurrency limit and passes its existing records to `GetMulti`. It waits while multiple exact-path HTTP GETs run, then sees the same ordered record updates, missing record markers, and first-error behavior it expects from serial reads. Explicit transport barriers verify that reads overlap within the bound and that cancellation joins outstanding work. The demo emulator verifies cache revalidation and scoped rules on every read. A transactional call continues using its first record's snapshot.
 
+### Task 7: Bound the ingress size of selected structured queries
+
+**Id:** task-7
+**Verifies:** rtdb-adapter#ac:bound-query-responses-before-sdk-buffering
+**Depends-On:** 3, 5, 6
+**Status:** complete
+**Note:** The RTDB emulator suite, including DALgo conformance, passed under the race detector. Go vet passed in the same emulator run.
+**Evidence:** query_response_test.go, .github/workflows/ci.yml
+
+For [dal-go/dalgo2rtdb#9](https://github.com/dal-go/dalgo2rtdb/issues/9), a consumer opens a handle with separate policies for its compact observations and history. It issues its existing two-row key query and waits for a complete page. An unexpectedly large child returns the byte-limit error with no reader and no further request after overflow. A subsequent query on an unselected collection and an exact-path snapshot on the same handle still succeeds. The existing query returns normally after the large child is replaced with an in-budget value.
+
+Copy and validate `Config.QueryResponseLimits` in the constructor. Select the limit from the validated physical collection path and tag only that SDK call's request context. Wrap the selected response at the HTTP transport boundary. Reject oversized declared lengths before reading a body. For streaming or decompressed responses, allow up to the limit and probe one further byte without delivering it to the SDK. Cancel the internal request context on overflow to stop the pinned SDK's retry loop. Map the failure back to the public sentinel and preserve errors from the caller context.
+
+Compile a map keyed by `Options` in the tests to preserve its comparability. Exercise exact, under- and over-limit responses, known and unknown lengths, decompression, retryable failures, early close, cancellation and reuse through the Admin SDK's real HTTP client. Use the existing demo emulator for native query, cache and exact-path isolation, and rerun repository conformance, race and vet checks. Review the exact implementation head before publishing a version of the adapter.
+
 ## Open Questions
 
 Upstream optional capability descriptions for transaction scope and observation are separate from releasing the adapter.

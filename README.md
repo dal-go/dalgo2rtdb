@@ -154,6 +154,40 @@ Request a page limit between 1 and 1,000 records. A strict key continuation can 
 
 A malformed row or a foreign key that violates the adapter's path rules fails its page. To recover, inspect the affected collection and query range with authorized Firebase tooling, then repair or remove the incompatible row before retrying the same page. This preserves pagination without silently omitting rows.
 
+### Limit query response bytes
+
+Set `Config.QueryResponseLimits` when a small page must also fit a byte budget. Entries select the first segment of the canonical RTDB collection path. This handle caps queries on `observations` and descendants such as `observations/acme/pending` at 4 KiB. It allows up to 128 KiB for `history` queries.
+
+```go
+cfg.QueryResponseLimits = map[string]int64{
+    "observations": 4 << 10,
+    "history":     128 << 10,
+}
+db, err := dalgo2rtdb.NewDB(ctx, cfg)
+if err != nil {
+    return err
+}
+q := dal.From(dal.NewRootCollectionRef("observations", "")).NewQuery().
+    OrderBy(dal.Ascending(dal.DocumentID())).
+    Limit(2).
+    SelectIntoRecord(func() record.Record {
+        return record.NewRecordWithIncompleteKey("observations", reflect.String, &Observation{})
+    })
+reader, err := db.ExecuteQueryToRecordsReader(ctx, q)
+if errors.Is(err, dalgo2rtdb.ErrQueryResponseTooLarge) {
+    // The response body exceeded the budget. This can include a backend error.
+    return err
+}
+if err != nil {
+    return err
+}
+defer reader.Close()
+```
+
+A zero or omitted limit preserves normal behavior. Negative values or invalid path segments return `ErrInvalidConfig`. The limit counts the full HTTP response body. That includes JSON structure, any extra boundary row used for `StartAfter`, and non-success HTTP response bodies. When the transport decompresses the response, the decompressed bytes count. On overflow, the adapter stops reading before the Firebase SDK decodes the body and returns the redacted `ErrQueryResponseTooLarge` with a nil reader. The error omits the HTTP status. An oversized authorization or availability error body can trigger it even when all stored rows fit within the limit.
+
+The adapter preserves caller cancellation and allows the same handle to run later queries. An exact record read, cache revalidation, `GetMulti`, and transactions keep their existing behavior. Network transfer, backend billing, and process memory can differ from the response limit.
+
 ## Verification
 
 A local Firebase CLI and Java runtime are required for integration tests. Run from the repository root:

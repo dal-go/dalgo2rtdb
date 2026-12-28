@@ -26,6 +26,13 @@ func snapshotOptions() Options {
 
 func snapshotEmulator(t *testing.T, opts Options, transport http.RoundTripper) dal.DB {
 	t.Helper()
+	db, err := newDBWithOptions(testContext(t), snapshotEmulatorConfig(t), opts, transport)
+	must(t, err)
+	return db
+}
+
+func snapshotEmulatorConfig(t *testing.T) Config {
+	t.Helper()
 	host := os.Getenv("FIREBASE_DATABASE_EMULATOR_HOST")
 	if host == "" && os.Getenv("DALGO_RTDB_REQUIRE_EMULATOR") == "1" {
 		t.Fatal("required FIREBASE_DATABASE_EMULATOR_HOST is missing")
@@ -33,11 +40,9 @@ func snapshotEmulator(t *testing.T, opts Options, transport http.RoundTripper) d
 	if host == "" {
 		t.Skip("FIREBASE_DATABASE_EMULATOR_HOST is absent")
 	}
-	db, err := newDBWithOptions(testContext(t), Config{
+	return Config{
 		ID: t.Name(), ProjectID: demoProject, DatabaseURL: host + "/?ns=" + demoProject + "-default-rtdb",
-	}, opts, transport)
-	must(t, err)
-	return db
+	}
 }
 
 type snapshotWireResult struct {

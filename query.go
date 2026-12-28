@@ -232,8 +232,8 @@ func (d *database) queryRows(ctx context.Context, plan queryPlan) ([]queryRow, e
 		}
 	}
 	var raw json.RawMessage
-	if err := query.LimitToFirst(wireLimit).Get(ctx, &raw); err != nil {
-		return nil, backendError(ctx, "bounded query", err)
+	if err := d.getQueryResponse(ctx, plan.collection, query.LimitToFirst(wireLimit), &raw); err != nil {
+		return nil, err
 	}
 	nodes, err := queryNodes(raw)
 	if err != nil {
