@@ -165,6 +165,18 @@ For [dal-go/dalgo2rtdb#11](https://github.com/dal-go/dalgo2rtdb/issues/11), a co
 
 Validate and copy the root declaration without changing literal child-index configuration. Match only a single descending unqualified `$value` with limit one and the existing record destination. Route it through the Admin SDK's native limit and existing byte-bound transport. Reject malformed or incomplete responses and ambiguous numeric-key array envelopes. Verify wire parameters, native ordering and ties with a scoped loopback emulator identity, and exercise byte overflow, cancellation, literal indexed paths and unsupported query forms. Run the existing emulator, race, vet and spec checks.
 
+### Task 9: Publish through a scoped service handle
+
+**Id:** task-9
+**Verifies:** rtdb-adapter#ac:enforce-service-identity-at-dispatch
+**Depends-On:** 2, 4, 5
+**Status:** in_progress
+**Evidence:** rules_transport_test.go, snapshot_emulator_test.go
+
+For [dal-go/dalgo2rtdb#13](https://github.com/dal-go/dalgo2rtdb/issues/13), a DALgo consumer opts into a service UID, submits one atomic publisher batch and can read back the authorized records. A failure from Security Rules leaves the batch uncommitted. If the reply is lost, the consumer reads persisted state before deciding whether to try again. A caller using another handle keeps its existing identity.
+
+Apply the UID via the Admin SDK's declared auth override. An SDK change that drops the override could accidentally send an admin request, so validate the exact serialized value and configured destination at the dispatch boundary. Only change the emulator's SDK-compatible loopback authority to the configured emulator address after validation. Keep production credentials and emulator authorization separate. Verify lost replies, response privacy, and duplicate or malformed query parameters without contacting a hosted database. Keep the existing SDK PATCH `print=silent` request and show that a successful HTTP 204 completes without decoding a payload. Test both successful and denied reads and writes with the demo emulator and include the existing conformance, race, vet, and SpecsCore checks. Hosted wire tests do not establish the deployment's Security Rules or credential configuration.
+
 ## Open Questions
 
 Upstream optional capability descriptions for transaction scope and observation are separate from releasing the adapter.

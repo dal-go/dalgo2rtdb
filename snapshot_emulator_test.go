@@ -187,9 +187,20 @@ func TestEmulatorSnapshotCache(t *testing.T) {
 }
 
 // specscore:verifies https://specscore.org/github.com/dal-go/dalgo2rtdb/spec/features/rtdb-adapter#ac:enforce-emulator-rules
+// specscore:verifies https://specscore.org/github.com/dal-go/dalgo2rtdb/spec/features/rtdb-adapter#ac:enforce-service-identity-at-dispatch
 func TestEmulatorRulesIdentity(t *testing.T) {
+	t.Run("RulesUID", func(t *testing.T) {
+		exerciseEmulatorRulesIdentity(t, func(opts *Options, uid string) { opts.RulesUID = uid })
+	})
+	t.Run("ServiceUID", func(t *testing.T) {
+		exerciseEmulatorRulesIdentity(t, func(opts *Options, uid string) { opts.ServiceUID = uid })
+	})
+}
+
+func exerciseEmulatorRulesIdentity(t *testing.T, setUID func(*Options, string)) {
+	t.Helper()
 	opts := snapshotOptions()
-	opts.RulesUID = "scoped-cache-test"
+	setUID(&opts, "scoped-cache-test")
 	var wire snapshotWire
 	scoped := snapshotEmulator(t, opts, &wire)
 	admin := snapshotEmulator(t, Options{}, http.DefaultTransport)
@@ -200,6 +211,13 @@ func TestEmulatorRulesIdentity(t *testing.T) {
 	item := func(id string, count int) record.Record { return rec(collection, id, map[string]int{"count": count}) }
 	must(t, writes(admin).Set(ctx, item("locked", 5)))
 	must(t, writes(scoped).SetMulti(ctx, []record.Record{item("a", 1), item("b", 2)}))
+	if len(wire.requests) != 1 {
+		t.Fatalf("allowed batch made %d requests, want one", len(wire.requests))
+	}
+	if patch := wire.requests[0]; patch.method != http.MethodPatch || patch.print != "silent" ||
+		patch.status != http.StatusNoContent || patch.bytes != 0 {
+		t.Fatalf("expected one silent PATCH with HTTP 204 and no response body: %+v", patch)
+	}
 	expectCount := func(db dal.DB, id, count string) {
 		t.Helper()
 		if got := fmt.Sprint(readMap(t, ctx, db, key(collection, id))["count"]); got != count {
@@ -236,7 +254,7 @@ func TestEmulatorRulesIdentity(t *testing.T) {
 	exists(t, ctx, admin, key("cacheRuleDenied", "outside"), false)
 
 	otherOpts := snapshotOptions()
-	otherOpts.RulesUID = "different-cache-test"
+	setUID(&otherOpts, "different-cache-test")
 	var otherWire snapshotWire
 	other := snapshotEmulator(t, otherOpts, &otherWire)
 	expectIs(t, other.Get(ctx, item("a", 0)), ErrBackend)

@@ -32,7 +32,11 @@ The adapter MUST disable HTTP and credential diagnostics for its Google SDK clie
 
 #### REQ: emulator-rules-identity
 
-The emulator prototype MAY construct a separate database handle with an explicit service UID using Firebase Admin Go's database auth variable override. Reject the option for a production endpoint and reject any outgoing emulator request that has lost the exact override. Without this option, existing authentication behavior is preserved. Exercise the rules for reads, conditional writes, validation, and atomic multi-path writes through that handle.
+`Options.RulesUID` configures a separate emulator handle using Firebase Admin Go's database auth variable override. It remains emulator-only. Exercise the rules for reads, conditional writes, validation, and atomic multi-path writes through that handle.
+
+#### REQ: scoped-service-identity
+
+For [dal-go/dalgo2rtdb#13](https://github.com/dal-go/dalgo2rtdb/issues/13), `Options.ServiceUID` MAY configure a handle for one literal Firebase Security Rules identity on an official hosted RTDB instance or its configured emulator namespace. An empty option leaves authentication unchanged. Reject use with `RulesUID`, invalid UTF-8, more than 128 Unicode code points, leading or trailing whitespace, and control characters. Keep hosted ADC and the emulator owner credential on their respective paths. The Admin SDK MUST send a single `auth_variable_override` containing only the exact configured UID on every scoped RTDB request. Verify the destination and override before RTDB dispatch, including on reads and conditional writes. Reject malformed or ambiguous query parameters affecting identity or namespace, a missing or changed override, and a mismatched endpoint. Never follow a redirect or fall back to admin privileges. Scope the identity per handle and omit the UID and credentials from adapter errors. Use the UID in Security Rules and test both allowed and denied operations. [Firebase Admin database authentication](https://firebase.google.com/docs/database/admin/start#authenticate-with-limited-privileges)
 
 #### REQ: canonical-keys
 
@@ -110,6 +114,12 @@ Leave DALgo read and write interfaces intact. Browsers can use Firebase subscrip
 **Given** independent admin and scoped handles and demo rules allowing the UID to read and write selected records
 **When** a scoped handle reads and updates an allowed record, attempts a disallowed conditional write, and sends allowed and denied multi-path patches
 **Then** allowed operations succeed, forbidden operations fail, a rejected patch changes none of its records, and another handle or a revoked UID grant cannot reuse the scoped snapshot.
+
+### AC: enforce-service-identity-at-dispatch (verifies REQ:scoped-service-identity)
+
+**Given** separate hosted and emulator handles scoped to a service UID, another handle with a different UID, and a default admin handle
+**When** a service handle reads, conditionally writes, and submits an atomic patch, or an outgoing request has the wrong destination or an invalid override
+**Then** every allowed wire request has the exact UID and its configured destination, access denied by the rules stays denied, malformed requests make no RTDB dispatch, and a rejected batch changes none of its records. A successful PATCH accepts HTTP 204 with no body. A lost PATCH reply returns `ErrCommitUnknown` after only one dispatch, so the caller can reconcile persisted state.
 
 ### AC: revalidate-every-retained-snapshot (verifies REQ:revalidated-snapshot-cache)
 
