@@ -154,6 +154,23 @@ Request a page limit between 1 and 1,000 records. A strict key continuation can 
 
 A malformed row or a foreign key that violates the adapter's path rules fails its page. To recover, inspect the affected collection and query range with authorized Firebase tooling, then repair or remove the incompatible row before retrying the same page. This preserves pagination without silently omitting rows.
 
+### Read one greatest child value
+
+Add the first canonical segment to `Config.ValueIndexRoots` and deploy `.indexOn: ".value"` at each collection you query that way. For example, declare `cfg.ValueIndexRoots = []string{"observations"}` and index the collection `observations/acme/events` in RTDB Security Rules. A Rules wildcard can index collections with the same structure. Go declarations use literal root names. Existing `Config.IndexedFields` entries still match their exact paths.
+
+```go
+const collection = "observations/acme/events"
+q := dal.From(dal.NewRootCollectionRef(collection, "")).NewQuery().
+    OrderBy(dal.Descending(dal.Field("$value"))).
+    Limit(1).
+    SelectIntoRecord(func() record.Record {
+        return record.NewRecordWithIncompleteKey(collection, reflect.String, new(json.RawMessage))
+    })
+reader, err := db.ExecuteQueryToRecordsReader(ctx, q)
+```
+
+This form uses native `OrderByValue().LimitToLast(1)`. RTDB chooses the greatest value, including its type order, and uses the greatest child key for ties. A mixed collection can therefore return an object ahead of a string or number. Choose a destination that can read the stored value. The adapter returns no rows for native JSON `null`. It rejects other envelopes unless they contain exactly one keyed, non-null child. Use nonnumeric IDs to avoid RTDB's array encoding of dense numeric keys. Filters, continuation, offsets and limits other than one are unsupported. The query also honors `Config.QueryResponseLimits` when configured.
+
 ### Limit query response bytes
 
 Set `Config.QueryResponseLimits` when a small page must also fit a byte budget. Entries select the first segment of the canonical RTDB collection path. This handle caps queries on `observations` and descendants such as `observations/acme/pending` at 4 KiB. It allows up to 128 KiB for `history` queries.
