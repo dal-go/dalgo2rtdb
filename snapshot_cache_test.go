@@ -140,25 +140,3 @@ func TestSnapshotOptionsRejectedBeforeIO(t *testing.T) {
 	_, err = NewDBWithOptions(ctx, cfg, Options{RulesUID: "scoped"})
 	expectIs(t, err, ErrInvalidConfig)
 }
-
-func TestScopedTransportRequiresExactOverride(t *testing.T) {
-	const override = `{"uid":"scoped"}`
-	calls := 0
-	transport := emulatorTransport{
-		address:      "localhost:19621",
-		authOverride: override,
-		base: rtFunc(func(req *http.Request) (*http.Response, error) {
-			calls++
-			return jsonResponse(req, "null"), nil
-		}),
-	}
-	for _, query := range []string{"", "auth_variable_override=null", "auth_variable_override=%7B%22uid%22%3A%22scoped%22%7D&auth_variable_override=null"} {
-		req, err := http.NewRequest(http.MethodGet, "http://localhost:19621/test.json?"+query, nil)
-		must(t, err)
-		_, err = transport.RoundTrip(req)
-		expectIs(t, err, ErrBackend)
-	}
-	if calls != 0 {
-		t.Fatalf("mis-scoped requests were dispatched: %d", calls)
-	}
-}

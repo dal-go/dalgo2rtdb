@@ -15,8 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"cloud.google.com/go/auth/credentials"
 	"cloud.google.com/go/auth/httptransport"
@@ -78,9 +76,13 @@ type Options struct {
 	GetMultiConcurrency int
 
 	// RulesUID applies a Firebase Security Rules auth override in the emulator.
-	// An empty UID preserves the default admin behavior. A nonempty UID is
-	// refused on production endpoints.
+	// A nonempty UID is refused on hosted endpoints.
 	RulesUID string
+
+	// ServiceUID applies a literal Firebase Security Rules identity to this
+	// handle on hosted RTDB or its configured emulator namespace. An empty UID
+	// leaves authentication unchanged. ServiceUID and RulesUID are exclusive.
+	ServiceUID string
 }
 
 type database struct {
@@ -108,7 +110,7 @@ func NewDB(ctx context.Context, cfg Config) (dal.DB, error) {
 }
 
 // NewDBWithOptions constructs a database handle with optional per-handle
-// read policies or an emulator Security Rules identity.
+// read policies or a scoped Security Rules identity.
 func NewDBWithOptions(ctx context.Context, cfg Config, opts Options) (dal.DB, error) {
 	return newDBWithOptions(ctx, cfg, opts, http.DefaultTransport)
 }
@@ -139,24 +141,17 @@ func newDBWithOptions(ctx context.Context, cfg Config, opts Options, base http.R
 	if err != nil {
 		return nil, err
 	}
+	scope, authOverride, err := opts.rulesOverride(emulatorAddr != "")
+	if err != nil {
+		return nil, err
+	}
 	cache, err := newSnapshotCache(opts.SnapshotCache)
 	if err != nil {
 		return nil, err
 	}
 	firebaseConfig := firebase.Config{ProjectID: cfg.ProjectID, DatabaseURL: endpoint}
-	var authOverride string
-	if uid := opts.RulesUID; uid != "" {
-		if emulatorAddr == "" || !utf8.ValidString(uid) || utf8.RuneCountInString(uid) > 128 ||
-			strings.TrimSpace(uid) != uid || strings.ContainsFunc(uid, unicode.IsControl) {
-			return nil, fmt.Errorf("%w: invalid emulator Security Rules UID or endpoint", ErrInvalidConfig)
-		}
-		override := map[string]any{"uid": uid}
-		firebaseConfig.AuthOverride = &override
-		encoded, err := json.Marshal(override)
-		if err != nil {
-			return nil, fmt.Errorf("%w: invalid emulator Security Rules override", ErrInvalidConfig)
-		}
-		authOverride = string(encoded)
+	if scope != nil {
+		firebaseConfig.AuthOverride = &scope
 	}
 	indexes := make(map[string]map[string]bool, len(cfg.IndexedFields))
 	for collection, fields := range cfg.IndexedFields {
@@ -174,8 +169,17 @@ func newDBWithOptions(ctx context.Context, cfg Config, opts Options, base http.R
 
 	var transport http.RoundTripper = mutationTransport{base: base}
 	if emulatorAddr != "" {
+		transport = emulatorTransport{base: transport, address: emulatorAddr}
+	}
+	if scope != nil {
+		transport, err = newRulesTransport(transport, endpoint, emulatorAddr != "", authOverride)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if emulatorAddr != "" {
 		transport = &oauth2.Transport{
-			Base:   emulatorTransport{base: transport, address: emulatorAddr, authOverride: authOverride},
+			Base:   transport,
 			Source: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "owner"}),
 		}
 	} else {
@@ -228,15 +232,19 @@ func endpointFor(databaseURL, emulatorHost string) (endpoint, emulatorAddr strin
 	if !strings.HasPrefix(databaseURL, "https://") {
 		explicit, parseErr := url.Parse("http://" + databaseURL)
 		if parseErr != nil || explicit == nil || explicit.User != nil || explicit.Fragment != "" ||
-			(explicit.Path != "/" && explicit.Path != "") || len(explicit.Query()) != 1 {
+			(explicit.Path != "/" && explicit.Path != "") {
 			return "", "", fmt.Errorf("%w: expected an HTTPS Firebase URL or host:port/?ns=namespace", ErrInvalidConfig)
 		}
-		return emulatorEndpoint(explicit.Host, explicit.Query().Get("ns"))
+		query, parseErr := url.ParseQuery(explicit.RawQuery)
+		if parseErr != nil || len(query) != 1 || len(query["ns"]) != 1 {
+			return "", "", fmt.Errorf("%w: expected exactly one emulator namespace", ErrInvalidConfig)
+		}
+		return emulatorEndpoint(explicit.Host, query.Get("ns"))
 	}
 
 	production, parseErr := url.Parse(databaseURL)
 	if parseErr != nil || production == nil || production.User != nil || production.Fragment != "" ||
-		production.RawQuery != "" || production.ForceQuery || production.Port() != "" ||
+		production.RawQuery != "" || production.ForceQuery || production.Host != production.Hostname() ||
 		(production.Path != "" && production.Path != "/") {
 		return "", "", fmt.Errorf("%w: expected a Firebase database instance URL", ErrInvalidConfig)
 	}
