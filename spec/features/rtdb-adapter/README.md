@@ -68,6 +68,18 @@ Callers obtain database-level writes, including batches, through `db.(dal.WriteS
 
 Accept a DALgo structured records query that selects one collection, compares one indexed numeric child with `<=` and a safe integer literal, orders by that same child ascending, and has a positive limit no greater than 1,000. Use the SDK to transmit `OrderByChild`, a numeric lower bound of −9,007,199,254,740,991, the inclusive upper bound, and `LimitToFirst`. The two bounds exclude null, booleans, strings, and objects. Also accept two comparisons on one indexed string child with an inclusive upper bound and an inclusive or strict lower bound. Push both bounds and the limit to RTDB. The strict lower bound uses the inclusive start immediately above the previous string (previous string plus U+0000), verified against the emulator. Choose a stable, unique ordered string value per record when using that form for continuation. Sort only the bounded response by indexed field and by RTDB child-key order for ties. For equal values, signed 32-bit integer-shaped keys precede other keys and sort numerically with Firebase’s tie rules. Other keys sort lexically. Do not rely on REST response order or the SDK’s lexical comparator for numeric-looking object keys. Use the typed record factory provided by `SelectIntoRecord`. The operator declares the index in `Config.IndexedFields` and in RTDB rules with `.indexOn` for the same collection path. Support one additional bounded form: ascending `dal.DocumentID()` with a positive limit no greater than 1,000, no field filter, and an optional `StartFrom` or `StartAfter` document ID cursor. Use native `OrderByKey`, request one additional key only for strict continuation, and remove the boundary if present. Key ordering uses the built-in RTDB index. Missing field index config or an unsupported query shape MUST fail without a fallback download. The adapter does not provide non-key cursor or offset pagination, collection-group queries, joins, arbitrary scans, projections, or aggregation. A repeated work-discovery query relies on the application removing or moving processed items beyond the due bound.
 
+#### REQ: bounded-query-response-bytes
+
+For [dal-go/dalgo2rtdb#9](https://github.com/dal-go/dalgo2rtdb/issues/9), a handle MAY configure `Options.QueryResponseLimits` as a map from the first canonical RTDB path segment to a byte limit. Validate every map key using the record segment rules, reject negative limits with `ErrInvalidConfig`, and copy the configuration at construction. An absent key or zero limit preserves existing behavior. Every supported structured query on a selected root or descendant collection uses the limit for that first segment. The query shape, index requirements, ordering, and native row limit are independent of this limit.
+
+The adapter MUST limit each selected HTTP response body before the Firebase Admin SDK buffers or decodes it. Count the bytes delivered by the HTTP transport, including the JSON envelope, error payloads, and decompressed bytes when the transport decompresses the response. The limit is inclusive. Reject a known oversized body before reading it; otherwise read no more than the limit plus one byte to detect overflow. On overflow, close the body, stop SDK retry, and return `ErrQueryResponseTooLarge` with a nil records reader. Preserve caller cancellation and deadline classification. Errors MUST omit URLs, paths, credentials, query parameters, and response content. The bound is on the application response body, so transport buffering, wire transfer, and backend billing can differ.
+
+##### Invariants
+
+- Only the validated canonical collection of a supported structured query selects the budget. Writes, `GetMulti`, ordinary record reads, `Exists`, snapshots, and non-selected collection queries retain their existing behavior.
+- The SDK receives at most the configured number of body bytes per response. Any overflow ends that query before decoding or exposing any rows and prevents further SDK request attempts.
+- An overflow or cancellation on one call leaves the handle usable by other and subsequent calls.
+
 #### REQ: observation-boundary
 
 Leave DALgo read and write interfaces intact. Browsers can use Firebase subscriptions against authorized projection paths without a corresponding backend subscription. A future adapter-neutral optional watch capability would need a separate contract for initial snapshot, ordered changes with a resume position or resnapshot, cancellation and ownership, and reconnect and terminal errors. The Admin Go RTDB package has no watch API. Track the upstream evaluation separately.
@@ -133,6 +145,12 @@ Leave DALgo read and write interfaces intact. Browsers can use Firebase subscrip
 **Given** an indexed collection with numeric, missing, and differently typed child values and tied child keys `2`, `10`, and `z`
 **When** a numeric range and a strict string continuation are requested
 **Then** only the earliest matching records return, with stable tie ordering, and a unique string continuation can reach records with the same deadline on later pages. Document ID pagination resumes in RTDB key order, even after deleting the page boundary. Unsupported shape and undeclared-index cases fail before a storage read.
+
+### AC: bound-query-responses-before-sdk-buffering (verifies REQ:bounded-query-response-bytes)
+
+**Given** a handle with a byte limit for a canonical first segment and equally large records in selected and unselected collections
+**When** a caller runs a two-row structured query against a successful response at or below the limit, an oversized response with a known or unknown length, a compressed oversized response, and a response interrupted by caller cancellation
+**Then** only complete in-budget results are returned, overflow is redacted and triggers no SDK retry, cancellation retains its classification, and large record reads, revalidated snapshots, and unselected queries continue to work. A demo emulator run verifies the same handle can reject an oversized row and then execute a smaller native query after the row is replaced.
 
 ### AC: standalone-dalgo-contract (verifies REQ:observation-boundary)
 
