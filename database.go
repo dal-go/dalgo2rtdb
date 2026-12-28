@@ -31,7 +31,7 @@ import (
 const maxDepth = 32
 
 var (
-	// ErrInvalidConfig identifies invalid connection or index configuration.
+	// ErrInvalidConfig identifies invalid connection or adapter configuration.
 	ErrInvalidConfig = errors.New("rtdb: invalid configuration")
 	// ErrInvalidKey identifies keys that do not map safely to an RTDB path.
 	ErrInvalidKey = errors.New("rtdb: invalid key")
@@ -44,6 +44,9 @@ var (
 	ErrCommitUnknown = errors.New("rtdb: commit outcome unknown")
 	// ErrBackend identifies a Firebase operation failure whose details are private.
 	ErrBackend = errors.New("rtdb: backend request failed")
+	// ErrQueryResponseTooLarge identifies a query response that exceeded its
+	// configured byte limit. No reader or partial results are returned.
+	ErrQueryResponseTooLarge = errors.New("rtdb: query response exceeded byte limit")
 )
 
 // Config identifies one RTDB instance. Each field index must also exist in the
@@ -63,6 +66,10 @@ type Options struct {
 	// call. Zero and one use serial reads. Values up to 32 are supported.
 	GetMultiConcurrency int
 
+	// QueryResponseLimits limits structured query response bytes by the first
+	// canonical collection path segment. A zero or absent entry is unlimited.
+	QueryResponseLimits map[string]int64
+
 	// RulesUID applies a Firebase Security Rules auth override in the emulator.
 	// An empty UID preserves the default admin behavior. A nonempty UID is
 	// refused on production endpoints.
@@ -76,6 +83,7 @@ type database struct {
 	indexes             map[string]map[string]bool
 	cache               *snapshotCache
 	getMultiConcurrency int
+	queryResponseLimits map[string]int64
 }
 
 var (
@@ -92,7 +100,7 @@ func NewDB(ctx context.Context, cfg Config) (dal.DB, error) {
 }
 
 // NewDBWithOptions constructs a database handle with optional per-handle
-// snapshot revalidation or an emulator Security Rules identity.
+// read policies or an emulator Security Rules identity.
 func NewDBWithOptions(ctx context.Context, cfg Config, opts Options) (dal.DB, error) {
 	return newDBWithOptions(ctx, cfg, opts, http.DefaultTransport)
 }
@@ -110,6 +118,10 @@ func newDBWithOptions(ctx context.Context, cfg Config, opts Options, base http.R
 	}
 	if opts.GetMultiConcurrency < 0 || opts.GetMultiConcurrency > maxGetMultiConcurrency {
 		return nil, fmt.Errorf("%w: GetMultiConcurrency must be between zero and %d", ErrInvalidConfig, maxGetMultiConcurrency)
+	}
+	queryLimits, err := validateQueryResponseLimits(opts.QueryResponseLimits)
+	if err != nil {
+		return nil, err
 	}
 	endpoint, emulatorAddr, err := endpointFor(cfg.DatabaseURL, os.Getenv("FIREBASE_DATABASE_EMULATOR_HOST"))
 	if err != nil {
@@ -180,6 +192,9 @@ func newDBWithOptions(ctx context.Context, cfg Config, opts Options, base http.R
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if len(queryLimits) != 0 {
+		transport = queryResponseTransport{base: transport}
+	}
 	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}}
@@ -193,7 +208,7 @@ func newDBWithOptions(ctx context.Context, cfg Config, opts Options, base http.R
 	}
 	return dal.NewDB(&database{
 		id: cfg.ID, client: rtdb, indexes: indexes, cache: cache,
-		getMultiConcurrency: opts.GetMultiConcurrency,
+		getMultiConcurrency: opts.GetMultiConcurrency, queryResponseLimits: queryLimits,
 	}), nil
 }
 
