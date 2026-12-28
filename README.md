@@ -63,9 +63,19 @@ The limits cover retained entries and the bytes used by their path, ETag, and JS
 
 A preflight `Get` can warm the cache for a subsequent transaction. That transaction still makes one request to revalidate its first snapshot, and a successful commit is followed by a full response on the next read when the subtree changed. With Firebase Admin Go SDK v4.23.0 and Firebase Tools v15.22.4, an emulator test measured a 4,108-byte cold response and a 0-byte unchanged transaction response. Conditional PUT echoed the full committed JSON and omitted its ETag. The emulator rejected `print=silent` combined with `If-Match`. A future API that lets a verified preflight snapshot feed a compare-and-set would need a separate DALgo capability contract for ownership, authorization, conflicts, and retries.
 
-## Test with a scoped rules identity
+## Connect with a scoped service identity
 
-For emulator-only rules testing, set `Options.RulesUID` to the UID your test rules expect in `auth.uid`. This passes a database auth variable override through the Firebase Admin SDK. The adapter verifies the override before each emulator request leaves the client. A nonempty UID on a production endpoint returns `ErrInvalidConfig`. Create a separate default handle when your fixture needs admin setup. [Firebase Admin database authentication](https://firebase.google.com/docs/database/admin/start#authenticate-with-limited-privileges)
+Set `Options.ServiceUID` to the literal UID your RTDB Security Rules expect in `auth.uid`. Use it with a hosted database backed by Application Default Credentials or with the emulator.
+
+```go
+publisher, err := dalgo2rtdb.NewDBWithOptions(ctx, cfg, dalgo2rtdb.Options{
+    ServiceUID: "projection-publisher",
+})
+```
+
+The adapter checks every scoped database request for the configured endpoint and the exact Admin SDK auth override before dispatch. RTDB Security Rules determine what that UID may read and write. Grant the service only the required paths and exercise both permitted and denied operations with those rules. Keep the UID in trusted service configuration. [Firebase Admin database authentication](https://firebase.google.com/docs/database/admin/start#authenticate-with-limited-privileges)
+
+`Options.RulesUID` remains available for emulator-only testing. A hosted handle with `RulesUID`, conflicting UID options, or a malformed UID returns `ErrInvalidConfig`. Create a separate default handle when an emulator fixture needs admin setup.
 
 ## Transactions and batches
 
@@ -100,6 +110,8 @@ For unconditional batches, use `db.(dal.WriteSession).SetMulti`, `DeleteMulti`, 
 - `errors.Is(err, dalgo2rtdb.ErrCommitUnknown)` means a write may have committed. Reread persisted state before retrying an application operation. A post-dispatch cancellation can also match `context.Canceled` or `context.DeadlineExceeded`.
 
 The transport prevents Firebase SDK retries from dispatching a mutation twice after a lost response. Adapter-generated backend errors include the numeric HTTP status when Firebase supplies one, with record values, credential details, and raw SDK response bodies omitted. Treat errors from your own validation or hooks as untrusted data before logging.
+
+The Admin SDK requests `print=silent` on PATCH. The adapter accepts Firebase's HTTP 204 success response without a body. For an uncertain PATCH, rely on the same reconciliation procedure as for other uncertain writes. [Firebase REST parameters](https://firebase.google.com/docs/reference/rest/database#print)
 
 ## Keys and JSON
 

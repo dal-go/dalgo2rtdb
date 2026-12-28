@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 
 	firedb "firebase.google.com/go/v4/db"
 	"firebase.google.com/go/v4/errorutils"
@@ -192,20 +191,11 @@ func (d *database) replaceIfUnchanged(ctx context.Context, path, etag string, va
 }
 
 type emulatorTransport struct {
-	base         http.RoundTripper
-	address      string
-	authOverride string
+	base    http.RoundTripper
+	address string
 }
 
-// specscore:implements https://specscore.org/github.com/dal-go/dalgo2rtdb/spec/features/rtdb-adapter#req:emulator-rules-identity
 func (t emulatorTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if t.authOverride != "" {
-		query, err := url.ParseQuery(req.URL.RawQuery)
-		overrides := query["auth_variable_override"]
-		if err != nil || len(overrides) != 1 || overrides[0] != t.authOverride {
-			return rejectRequest(req, fmt.Errorf("%w: missing or invalid Security Rules override", ErrBackend))
-		}
-	}
 	local := req.Clone(req.Context())
 	local.URL.Host = t.address
 	local.Host = t.address

@@ -51,8 +51,11 @@ func TestEndpointConfiguration(t *testing.T) {
 		{name: "unknown domain", database: "https://example.org"},
 		{name: "invalid scheme", database: "http://example.firebaseio.com"},
 		{name: "credentials", database: "https://secrets@example.firebaseio.com"},
+		{name: "empty hosted port", database: "https://example.firebaseio.com:"},
 		{name: "invalid emulator port", database: "localhost:87777/?ns=demo-instance"},
 		{name: "emulator without namespace", database: "localhost:19121"},
+		{name: "duplicate emulator namespace", database: "localhost:19121/?ns=one&ns=two"},
+		{name: "malformed emulator query", database: "localhost:19121/?ns=one&extra=%ZZ"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
