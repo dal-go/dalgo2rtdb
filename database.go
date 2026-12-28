@@ -62,6 +62,11 @@ type Config struct {
 	// QueryResponseLimits limits structured query response bytes by the first
 	// canonical collection path segment. A zero or absent entry is unlimited.
 	QueryResponseLimits map[string]int64
+
+	// ValueIndexRoots enables greatest-value queries at the listed literal
+	// root segments and their descendants. Configure .indexOn: ".value"
+	// in RTDB Security Rules for every collection queried this way.
+	ValueIndexRoots []string
 }
 
 // Options enables optional behavior for a single RTDB database handle.
@@ -86,6 +91,7 @@ type database struct {
 	cache               *snapshotCache
 	getMultiConcurrency int
 	queryResponseLimits map[string]int64
+	valueIndexRoots     map[string]struct{}
 }
 
 var (
@@ -122,6 +128,10 @@ func newDBWithOptions(ctx context.Context, cfg Config, opts Options, base http.R
 		return nil, fmt.Errorf("%w: GetMultiConcurrency must be between zero and %d", ErrInvalidConfig, maxGetMultiConcurrency)
 	}
 	queryLimits, err := validateQueryResponseLimits(cfg.QueryResponseLimits)
+	if err != nil {
+		return nil, err
+	}
+	valueIndexRoots, err := validateValueIndexRoots(cfg.ValueIndexRoots)
 	if err != nil {
 		return nil, err
 	}
@@ -210,7 +220,7 @@ func newDBWithOptions(ctx context.Context, cfg Config, opts Options, base http.R
 	}
 	return dal.NewDB(&database{
 		id: cfg.ID, client: rtdb, indexes: indexes, cache: cache,
-		getMultiConcurrency: opts.GetMultiConcurrency, queryResponseLimits: queryLimits,
+		getMultiConcurrency: opts.GetMultiConcurrency, queryResponseLimits: queryLimits, valueIndexRoots: valueIndexRoots,
 	}), nil
 }
 
