@@ -177,6 +177,16 @@ For [dal-go/dalgo2rtdb#13](https://github.com/dal-go/dalgo2rtdb/issues/13), a DA
 
 Apply the UID via the Admin SDK's declared auth override. An SDK change that drops the override could accidentally send an admin request, so validate the exact serialized value and configured destination at the dispatch boundary. Only change the emulator's SDK-compatible loopback authority to the configured emulator address after validation. Keep production credentials and emulator authorization separate. Verify lost replies, response privacy, and duplicate or malformed query parameters without contacting a hosted database. Keep the existing SDK PATCH `print=silent` request and show that a successful HTTP 204 completes without decoding a payload. Test both successful and denied reads and writes with the demo emulator and include the existing conformance, race, vet, and SpecsCore checks. Hosted wire tests do not establish the deployment's Security Rules or credential configuration.
 
+### Task 10: Authenticate with a Firebase Auth ID token
+
+**Id:** task-10
+**Verifies:** rtdb-adapter#ac:firebase-id-token-dispatch
+**Depends-On:** 2, 4, 5, 7
+**Status:** in_progress
+**Evidence:** id_token_test.go
+
+A service uses a renewable token to work with records its Firebase identity can access. Test per-request renewal, conflict recovery, rejected credentials and a lost response using a hosted transport fixture. Verify that unsafe URLs and mixed authentication modes fail before any authenticated request and that existing emulator and ADC clients remain compatible.
+
 ## Open Questions
 
 Upstream optional capability descriptions for transaction scope and observation are separate from releasing the adapter.

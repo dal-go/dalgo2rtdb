@@ -83,6 +83,11 @@ type Options struct {
 	// handle on hosted RTDB or its configured emulator namespace. An empty UID
 	// leaves authentication unchanged. ServiceUID and RulesUID are exclusive.
 	ServiceUID string
+
+	// FirebaseIDToken supplies a current Firebase Auth ID token for one fixed
+	// identity. The callback must be safe for concurrent calls. Hosted only,
+	// mutually exclusive with UID overrides. This mode does not use ADC.
+	FirebaseIDToken *FirebaseIDTokenSource
 }
 
 type database struct {
@@ -110,7 +115,7 @@ func NewDB(ctx context.Context, cfg Config) (dal.DB, error) {
 }
 
 // NewDBWithOptions constructs a database handle with optional per-handle
-// read policies or a scoped Security Rules identity.
+// read policies, a scoped Security Rules identity or a Firebase ID token.
 func NewDBWithOptions(ctx context.Context, cfg Config, opts Options) (dal.DB, error) {
 	return newDBWithOptions(ctx, cfg, opts, http.DefaultTransport)
 }
@@ -145,6 +150,11 @@ func newDBWithOptions(ctx context.Context, cfg Config, opts Options, base http.R
 	if err != nil {
 		return nil, err
 	}
+	if source := opts.FirebaseIDToken; source != nil {
+		if source.Token == nil || scope != nil || emulatorAddr != "" || !tokenEndpoint.MatchString(cfg.DatabaseURL) {
+			return nil, fmt.Errorf("%w: FirebaseIDToken requires a token callback and a hosted instance without UID overrides", ErrInvalidConfig)
+		}
+	}
 	cache, err := newSnapshotCache(opts.SnapshotCache)
 	if err != nil {
 		return nil, err
@@ -177,7 +187,9 @@ func newDBWithOptions(ctx context.Context, cfg Config, opts Options, base http.R
 			return nil, err
 		}
 	}
-	if emulatorAddr != "" {
+	if opts.FirebaseIDToken != nil {
+		transport = idTokenTransport{base: transport, host: strings.TrimPrefix(endpoint, "https://"), token: opts.FirebaseIDToken.Token}
+	} else if emulatorAddr != "" {
 		transport = &oauth2.Transport{
 			Base:   transport,
 			Source: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "owner"}),
