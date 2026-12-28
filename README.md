@@ -156,15 +156,14 @@ A malformed row or a foreign key that violates the adapter's path rules fails it
 
 ### Limit query response bytes
 
-Set `Options.QueryResponseLimits` when a small page must also fit a byte budget. Entries select the first segment of the canonical RTDB collection path. This handle caps queries on `observations` and descendants such as `observations/acme/pending` at 4 KiB. It allows up to 128 KiB for `history` queries.
+Set `Config.QueryResponseLimits` when a small page must also fit a byte budget. Entries select the first segment of the canonical RTDB collection path. This handle caps queries on `observations` and descendants such as `observations/acme/pending` at 4 KiB. It allows up to 128 KiB for `history` queries.
 
 ```go
-db, err := dalgo2rtdb.NewDBWithOptions(ctx, cfg, dalgo2rtdb.Options{
-    QueryResponseLimits: map[string]int64{
-        "observations": 4 << 10,
-        "history":     128 << 10,
-    },
-})
+cfg.QueryResponseLimits = map[string]int64{
+    "observations": 4 << 10,
+    "history":     128 << 10,
+}
+db, err := dalgo2rtdb.NewDB(ctx, cfg)
 if err != nil {
     return err
 }

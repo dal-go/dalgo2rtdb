@@ -27,7 +27,8 @@ func TestQueryResponseLimitConfig(t *testing.T) {
 		{"observations": -1}, {"": 10}, {"nested/collection": 10},
 		{"private%2Fpath": 0}, {"\xff": 20},
 	} {
-		db, err := newDBWithOptions(t.Context(), cfg, Options{QueryResponseLimits: limits}, http.DefaultTransport)
+		cfg.QueryResponseLimits = limits
+		db, err := NewDB(t.Context(), cfg)
 		if db != nil || !errors.Is(err, ErrInvalidConfig) {
 			t.Fatalf("expected invalid configuration, got %v", err)
 		}
@@ -37,10 +38,11 @@ func TestQueryResponseLimitConfig(t *testing.T) {
 	}
 }
 
-func queryFixtureConfig(server *httptest.Server) Config {
+func queryFixtureConfig(server *httptest.Server, limits map[string]int64) Config {
 	return Config{
 		ID: "query", ProjectID: demoProject,
-		DatabaseURL: strings.TrimPrefix(server.URL, "http://") + "/?ns=" + demoProject,
+		DatabaseURL:         strings.TrimPrefix(server.URL, "http://") + "/?ns=" + demoProject,
+		QueryResponseLimits: limits,
 	}
 }
 
@@ -138,9 +140,8 @@ func TestQueryResponseLimitHTTP(t *testing.T) {
 				return resp, nil
 			})
 			ctx := testContext(t)
-			db, err := newDBWithOptions(ctx, queryFixtureConfig(server), Options{
-				QueryResponseLimits: map[string]int64{"private segment": test.limit},
-			}, transport)
+			cfg := queryFixtureConfig(server, map[string]int64{"private segment": test.limit})
+			db, err := newDB(ctx, cfg, transport)
 			must(t, err)
 			query := queryBuilder(collection, dal.DocumentID(), 2).SelectIntoRecord(rowFactory(collection))
 			if test.wantErr == nil {
@@ -173,7 +174,7 @@ func TestQueryResponseLimitKeepsOrdinarySDKErrors(t *testing.T) {
 	}))
 	defer server.Close()
 	ctx := testContext(t)
-	db, err := NewDBWithOptions(ctx, queryFixtureConfig(server), Options{QueryResponseLimits: map[string]int64{"items": 256}})
+	db, err := NewDB(ctx, queryFixtureConfig(server, map[string]int64{"items": 256}))
 	must(t, err)
 	q := queryBuilder("items", dal.DocumentID(), 2).SelectIntoRecord(rowFactory("items"))
 	reader, err := db.ExecuteQueryToRecordsReader(ctx, q)
@@ -201,7 +202,7 @@ func TestQueryResponseLimitCancellation(t *testing.T) {
 			}))
 			defer server.Close()
 			parent := testContext(t)
-			db, err := NewDBWithOptions(parent, queryFixtureConfig(server), Options{QueryResponseLimits: map[string]int64{"items": 256}})
+			db, err := NewDB(parent, queryFixtureConfig(server, map[string]int64{"items": 256}))
 			must(t, err)
 			var ctx context.Context
 			var cancel context.CancelFunc
@@ -243,7 +244,8 @@ func TestEmulatorQueryResponseLimit(t *testing.T) {
 	ctx := testContext(t)
 	opts := snapshotOptions()
 	opts.GetMultiConcurrency = 2
-	opts.QueryResponseLimits = map[string]int64{root: 128, "byteHistory": 0}
+	cfg := snapshotEmulatorConfig(t)
+	cfg.QueryResponseLimits = map[string]int64{root: 128, "byteHistory": 0}
 	var conditionals atomic.Int32
 	var queries atomic.Int32
 	transport := rtFunc(func(req *http.Request) (*http.Response, error) {
@@ -255,10 +257,11 @@ func TestEmulatorQueryResponseLimit(t *testing.T) {
 		}
 		return http.DefaultTransport.RoundTrip(req)
 	})
-	db := snapshotEmulator(t, opts, transport)
+	db, err := newDBWithOptions(ctx, cfg, opts, transport)
+	must(t, err)
 	// Later caller changes should affect neither explicit nor absent limits.
-	opts.QueryResponseLimits[root] = 0
-	opts.QueryResponseLimits["byteHistory"] = 1
+	cfg.QueryResponseLimits[root] = 0
+	cfg.QueryResponseLimits["byteHistory"] = 1
 	large := strings.Repeat("x", 4096)
 	must(t, writes(db).SetMulti(ctx, []record.Record{
 		rec(selected, "a", map[string]string{"value": "small"}),

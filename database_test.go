@@ -17,6 +17,10 @@ import (
 	"time"
 )
 
+// Existing callers can use Options as a map key. Keep that contract checked
+// at compile time alongside the connection tests.
+var _ map[Options]struct{}
+
 func TestEndpointConfiguration(t *testing.T) {
 	tests := []struct {
 		name     string
