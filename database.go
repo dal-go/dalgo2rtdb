@@ -44,8 +44,10 @@ var (
 	ErrCommitUnknown = errors.New("rtdb: commit outcome unknown")
 	// ErrBackend identifies a Firebase operation failure whose details are private.
 	ErrBackend = errors.New("rtdb: backend request failed")
-	// ErrQueryResponseTooLarge identifies a query response that exceeded its
-	// configured byte limit. No reader or partial results are returned.
+	// ErrQueryResponseTooLarge identifies a query's HTTP response body that
+	// exceeded its configured byte limit. Non-success response bodies count.
+	// The redacted error identifies only the response overflow and omits the
+	// HTTP status. The query returns a nil reader.
 	ErrQueryResponseTooLarge = errors.New("rtdb: query response exceeded byte limit")
 )
 
