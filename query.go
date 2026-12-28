@@ -21,14 +21,15 @@ import (
 const maxQueryLimit = 1000
 
 type queryPlan struct {
-	collection string
-	field      string
-	limit      int
-	lower      any
-	upper      any
-	cursor     string
-	exclusive  bool
-	stringSort bool
+	collection    string
+	field         string
+	limit         int
+	lower         any
+	upper         any
+	cursor        string
+	exclusive     bool
+	stringSort    bool
+	greatestValue bool
 }
 
 type queryRow struct {
@@ -82,7 +83,7 @@ func (d *database) ExecuteQueryToRecordsReader(ctx context.Context, query dal.Qu
 		}
 		records = append(records, r)
 	}
-	return &queryReader{records: records, keyOrder: plan.field == ""}, nil
+	return &queryReader{records: records, keyOrder: plan.field == "" && !plan.greatestValue}, nil
 }
 
 func (d *database) ExecuteQueryToRecordsetReader(context.Context, dal.Query, ...recordset.Option) (dal.RecordsetReader, error) {
@@ -100,7 +101,7 @@ func (d *database) planQuery(q dal.StructuredQuery) (queryPlan, error) {
 	limit := q.Limit()
 	if from == nil || len(from.Joins()) != 0 || q.Offset() != 0 || limit < 1 || limit > maxQueryLimit ||
 		len(q.Columns()) != 0 || len(q.GroupBy()) != 0 || q.Having() != nil ||
-		len(order) != 1 || order[0] == nil || order[0].Descending() {
+		len(order) != 1 || order[0] == nil {
 		return plan, unsupportedQuery()
 	}
 	collection, ok := from.Base().(dal.CollectionRef)
@@ -117,6 +118,15 @@ func (d *database) planQuery(q dal.StructuredQuery) (queryPlan, error) {
 		return plan, unsupportedQuery()
 	}
 	plan.collection, plan.limit = path, limit
+	if order[0].Descending() {
+		root, _, _ := strings.Cut(path, "/")
+		if _, indexed := d.valueIndexRoots[root]; !indexed || field.Name() != "$value" || limit != 1 ||
+			q.Where() != nil || q.StartFrom() != "" || q.StartAfter() != "" {
+			return queryPlan{}, unsupportedQuery()
+		}
+		plan.greatestValue = true
+		return plan, nil
+	}
 	if field.IsID() {
 		if q.Where() != nil || (q.StartFrom() != "" && q.StartAfter() != "") {
 			return plan, unsupportedQuery()
@@ -217,6 +227,9 @@ func (p *queryPlan) stringBounds(conditions []dal.Condition) error {
 }
 
 func (d *database) queryRows(ctx context.Context, plan queryPlan) ([]queryRow, error) {
+	if plan.greatestValue {
+		return d.greatestValueRows(ctx, plan.collection)
+	}
 	ref := d.client.NewRef(plan.collection)
 	wireLimit := plan.limit
 	var query *firedb.Query

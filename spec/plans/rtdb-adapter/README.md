@@ -1,10 +1,10 @@
 ---
 format: https://specscore.org/plan-specification
-status: Implemented
+status: Executing
 ---
 # Plan: Implement the Realtime Database adapter
 
-**Status:** Implemented
+**Status:** Executing
 **Source Feature:** rtdb-adapter
 **Date:** 2026-12-27
 **Owner:** alex
@@ -151,6 +151,19 @@ For [dal-go/dalgo2rtdb#9](https://github.com/dal-go/dalgo2rtdb/issues/9), a cons
 Copy and validate `Config.QueryResponseLimits` in the constructor. Select the limit from the validated physical collection path and tag only that SDK call's request context. Wrap the selected response at the HTTP transport boundary. Reject oversized declared lengths before reading a body. For streaming or decompressed responses, allow up to the limit and probe one further byte without delivering it to the SDK. Cancel the internal request context on overflow to stop the pinned SDK's retry loop. Map the failure back to the public sentinel and preserve errors from the caller context.
 
 Compile a map keyed by `Options` in the tests to preserve its comparability. Exercise exact, under- and over-limit responses, known and unknown lengths, decompression, retryable failures, early close, cancellation and reuse through the Admin SDK's real HTTP client. Use the existing demo emulator for native query, cache and exact-path isolation, and rerun repository conformance, race and vet checks. Review the exact implementation head before publishing a version of the adapter.
+
+### Task 8: Read the greatest indexed child value
+
+**Id:** task-8
+**Verifies:** rtdb-adapter#ac:select-one-greatest-indexed-value
+**Depends-On:** 3, 7
+**Status:** in_progress
+**Note:** Local RTDB emulator race tests, Go vet and conformance passed. Independent review and exact-head CI remain pending.
+**Evidence:** query_value_test.go, testdata/emulator/database.rules.json
+
+For [dal-go/dalgo2rtdb#11](https://github.com/dal-go/dalgo2rtdb/issues/11), a consumer declares its indexed root and requests the greatest value in a nested collection without loading its siblings. The native result preserves both key and value. The caller treats an invalid response as failure and can use the same handle for a later query.
+
+Validate and copy the root declaration without changing literal child-index configuration. Match only a single descending unqualified `$value` with limit one and the existing record destination. Route it through the Admin SDK's native limit and existing byte-bound transport. Reject malformed or incomplete responses and ambiguous numeric-key array envelopes. Verify wire parameters, native ordering and ties with a scoped loopback emulator identity, and exercise byte overflow, cancellation, literal indexed paths and unsupported query forms. Run the existing emulator, race, vet and spec checks.
 
 ## Open Questions
 
