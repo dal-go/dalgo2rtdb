@@ -58,6 +58,10 @@ type Config struct {
 	ProjectID     string
 	DatabaseURL   string
 	IndexedFields map[string][]string
+
+	// QueryResponseLimits limits structured query response bytes by the first
+	// canonical collection path segment. A zero or absent entry is unlimited.
+	QueryResponseLimits map[string]int64
 }
 
 // Options enables optional behavior for a single RTDB database handle.
@@ -67,10 +71,6 @@ type Options struct {
 	// GetMultiConcurrency limits concurrent reads per database-level GetMulti
 	// call. Zero and one use serial reads. Values up to 32 are supported.
 	GetMultiConcurrency int
-
-	// QueryResponseLimits limits structured query response bytes by the first
-	// canonical collection path segment. A zero or absent entry is unlimited.
-	QueryResponseLimits map[string]int64
 
 	// RulesUID applies a Firebase Security Rules auth override in the emulator.
 	// An empty UID preserves the default admin behavior. A nonempty UID is
@@ -121,7 +121,7 @@ func newDBWithOptions(ctx context.Context, cfg Config, opts Options, base http.R
 	if opts.GetMultiConcurrency < 0 || opts.GetMultiConcurrency > maxGetMultiConcurrency {
 		return nil, fmt.Errorf("%w: GetMultiConcurrency must be between zero and %d", ErrInvalidConfig, maxGetMultiConcurrency)
 	}
-	queryLimits, err := validateQueryResponseLimits(opts.QueryResponseLimits)
+	queryLimits, err := validateQueryResponseLimits(cfg.QueryResponseLimits)
 	if err != nil {
 		return nil, err
 	}

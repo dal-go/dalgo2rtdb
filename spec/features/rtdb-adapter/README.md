@@ -70,7 +70,7 @@ Accept a DALgo structured records query that selects one collection, compares on
 
 #### REQ: bounded-query-response-bytes
 
-For [dal-go/dalgo2rtdb#9](https://github.com/dal-go/dalgo2rtdb/issues/9), a handle MAY configure `Options.QueryResponseLimits` as a map from the first canonical RTDB path segment to a byte limit. Validate every map key using the record segment rules, reject negative limits with `ErrInvalidConfig`, and copy the configuration at construction. An absent key or zero limit preserves existing behavior. Every supported structured query on a selected root or descendant collection uses the limit for that first segment. The query shape, index requirements, ordering, and native row limit are independent of this limit.
+For [dal-go/dalgo2rtdb#9](https://github.com/dal-go/dalgo2rtdb/issues/9), a handle MAY configure `Config.QueryResponseLimits` as a map from the first canonical RTDB path segment to a byte limit. Validate every map key using the record segment rules, reject negative limits with `ErrInvalidConfig`, and copy the configuration at construction. An absent key or zero limit preserves existing behavior. Every supported structured query on a selected root or descendant collection uses the limit for that first segment. The query shape, index requirements, ordering, and native row limit are independent of this limit.
 
 The adapter MUST limit each selected HTTP response body before the Firebase Admin SDK buffers or decodes it. Count the bytes delivered by the HTTP transport, including the JSON envelope, error payloads, and decompressed bytes when the transport decompresses the response. The limit is inclusive. Reject a known oversized body before reading it; otherwise read no more than the limit plus one byte to detect overflow. On overflow, close the body, stop SDK retry, and return `ErrQueryResponseTooLarge` with a nil records reader. Preserve caller cancellation and deadline classification. Errors MUST omit URLs, paths, credentials, query parameters, and response content. The bound is on the application response body, so transport buffering, wire transfer, and backend billing can differ.
 
@@ -79,6 +79,7 @@ The adapter MUST limit each selected HTTP response body before the Firebase Admi
 - Only the validated canonical collection of a supported structured query selects the budget. Writes, `GetMulti`, ordinary record reads, `Exists`, snapshots, and non-selected collection queries retain their existing behavior.
 - The SDK receives at most the configured number of body bytes per response. Any overflow ends that query before decoding or exposing any rows and prevents further SDK request attempts.
 - An overflow or cancellation on one call leaves the handle usable by other and subsequent calls.
+- `Options` remains comparable and can be used as a map key.
 
 #### REQ: observation-boundary
 
