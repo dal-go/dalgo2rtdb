@@ -176,7 +176,7 @@ q := dal.From(dal.NewRootCollectionRef("observations", "")).NewQuery().
     })
 reader, err := db.ExecuteQueryToRecordsReader(ctx, q)
 if errors.Is(err, dalgo2rtdb.ErrQueryResponseTooLarge) {
-    // The full page exceeded the budget. Handle it as an oversized query.
+    // The response body exceeded the budget. This can include a backend error.
     return err
 }
 if err != nil {
@@ -185,7 +185,9 @@ if err != nil {
 defer reader.Close()
 ```
 
-A zero or omitted limit preserves normal behavior. Negative values or invalid path segments return `ErrInvalidConfig`. The limit includes the full response body at the HTTP client, including JSON structure and any extra boundary row used for `StartAfter`. When the transport decompresses the response, the decompressed bytes count. The adapter stops an oversized response before the Firebase SDK decodes it and returns a nil reader. It preserves caller cancellation and allows the same handle to run later queries. An exact record read, cache revalidation, `GetMulti`, and transactions keep their existing behavior. Network transfer, backend billing, and process memory can differ from the response limit.
+A zero or omitted limit preserves normal behavior. Negative values or invalid path segments return `ErrInvalidConfig`. The limit counts the full HTTP response body. That includes JSON structure, any extra boundary row used for `StartAfter`, and non-success HTTP response bodies. When the transport decompresses the response, the decompressed bytes count. On overflow, the adapter stops reading before the Firebase SDK decodes the body and returns the redacted `ErrQueryResponseTooLarge` with a nil reader. The error omits the HTTP status. An oversized authorization or availability error body can trigger it even when all stored rows fit within the limit.
+
+The adapter preserves caller cancellation and allows the same handle to run later queries. An exact record read, cache revalidation, `GetMulti`, and transactions keep their existing behavior. Network transfer, backend billing, and process memory can differ from the response limit.
 
 ## Verification
 
