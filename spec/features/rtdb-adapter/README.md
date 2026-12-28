@@ -24,7 +24,7 @@ The repository starts with a README and MIT license. DALgo consumers need a dura
 
 #### REQ: dalgo-db
 
-The constructor `NewDB(ctx context.Context, cfg Config) (dal.DB, error)` MUST return a `dal.NewDB`-wrapped backend using the Firebase Admin Go SDK. `Config` carries a logical database ID, Firebase project ID, database instance URL, and optional indexed fields by collection path. Credentials come from Application Default Credentials in deployment. Local integration tests use a demo project and the RTDB emulator. Each handle is scoped to one configured database instance so callers can inject independent instances. Admin credentials can bypass RTDB Security Rules. Deploy with the least privilege needed and authorize each operation before calling the adapter. Adapter-generated errors must exclude record values and credentials. DALgo validation and hook errors come from caller code and pass through unchanged.
+The constructor `NewDB(ctx context.Context, cfg Config) (dal.DB, error)` MUST return a `dal.NewDB`-wrapped backend using the Firebase Admin Go SDK. `Config` carries a logical database ID, Firebase project ID, database instance URL, and optional indexed fields by collection path. Hosted handles use Application Default Credentials by default. Local integration tests use a demo project and the RTDB emulator. Each handle is scoped to one configured database instance so callers can inject independent instances. Admin credentials can bypass RTDB Security Rules. Deploy with the least privilege needed and authorize each operation before calling the adapter. Adapter-generated errors must exclude record values and credentials. DALgo validation and hook errors come from caller code and pass through unchanged.
 
 #### REQ: private-auth-diagnostics
 
@@ -37,6 +37,12 @@ The adapter MUST disable HTTP and credential diagnostics for its Google SDK clie
 #### REQ: scoped-service-identity
 
 For [dal-go/dalgo2rtdb#13](https://github.com/dal-go/dalgo2rtdb/issues/13), `Options.ServiceUID` MAY configure a handle for one literal Firebase Security Rules identity on an official hosted RTDB instance or its configured emulator namespace. An empty option leaves authentication unchanged. Reject use with `RulesUID`, invalid UTF-8, more than 128 Unicode code points, leading or trailing whitespace, and control characters. Keep hosted ADC and the emulator owner credential on their respective paths. The Admin SDK MUST send a single `auth_variable_override` containing only the exact configured UID on every scoped RTDB request. Verify the destination and override before RTDB dispatch, including on reads and conditional writes. Reject malformed or ambiguous query parameters affecting identity or namespace, a missing or changed override, and a mismatched endpoint. Never follow a redirect or fall back to admin privileges. Scope the identity per handle and omit the UID and credentials from adapter errors. Use the UID in Security Rules and test both allowed and denied operations. [Firebase Admin database authentication](https://firebase.google.com/docs/database/admin/start#authenticate-with-limited-privileges)
+
+#### REQ: firebase-id-token
+
+`Options.FirebaseIDToken` MAY supply a concurrent, context-aware source of Firebase Auth ID tokens for one fixed identity per handle. An enabled source MUST have a callback and a canonical HTTPS instance URL. Reject emulators and UID overrides. The adapter MUST skip ADC and must never fall back to another authentication mode. The caller manages renewal and verifies the identity.
+
+Validate the destination, request path and query before acquiring a token. Reject competing credentials, namespace selectors and redirects. Send one current token as the [Firebase REST auth parameter](https://firebase.google.com/docs/database/rest/auth#firebase_id_tokens) on a private copy of the HTTP request. Keep credentials and provider errors out of SDK request URLs and adapter diagnostics. Preserve query budgets, conditional writes, single-dispatch mutation guarantees and caller cancellation.
 
 #### REQ: canonical-keys
 
@@ -120,6 +126,12 @@ Leave DALgo read and write interfaces intact. Browsers can use Firebase subscrip
 **Given** separate hosted and emulator handles scoped to a service UID, another handle with a different UID, and a default admin handle
 **When** a service handle reads, conditionally writes, and submits an atomic patch, or an outgoing request has the wrong destination or an invalid override
 **Then** every allowed wire request has the exact UID and its configured destination, access denied by the rules stays denied, malformed requests make no RTDB dispatch, and a rejected batch changes none of its records. A successful PATCH accepts HTTP 204 with no body. A lost PATCH reply returns `ErrCommitUnknown` after only one dispatch, so the caller can reconcile persisted state.
+
+### AC: firebase-id-token-dispatch (verifies REQ:firebase-id-token)
+
+**Given** a hosted handle with a renewable ID token source and no usable ADC
+**When** a read, bounded query, conditional replacement or multi-path update is attempted
+**Then** only the configured destination receives the current token. Malformed requests and token acquisition failures dispatch nothing, denied requests stay denied, and a lost write response returns `ErrCommitUnknown` without replay. A confirmed ETag conflict is retried using a fresh snapshot and token.
 
 ### AC: revalidate-every-retained-snapshot (verifies REQ:revalidated-snapshot-cache)
 

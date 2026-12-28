@@ -38,7 +38,7 @@ if err := db.(dal.WriteSession).Insert(ctx, record.NewRecordWithData(key, &job))
 return db.Get(ctx, record.NewRecordWithData(key, &job))
 ```
 
-Production uses Application Default Credentials. The handle can outlive the constructor's context. Each operation supplies the context for its RTDB request and any token request needed to authorize it. The adapter disables Google SDK HTTP and credential diagnostics for its connection, including metadata-based credentials, even when the process enables `GOOGLE_SDK_GO_LOGGING_LEVEL`. Configure least-privilege credentials and authorize calls in the application. Admin credentials can bypass Firebase Security Rules. A local emulator connection accepts `FIREBASE_DATABASE_EMULATOR_HOST=host:port` and derives the database namespace from the configured HTTPS hostname. An explicit `host:port/?ns=namespace` URL also works and selects that emulator namespace.
+By default, hosted connections use Application Default Credentials (ADC). The handle can outlive the constructor's context. Each operation supplies the context for its RTDB request and any token request needed to authorize it. The adapter disables Google SDK HTTP and credential diagnostics for its connection, including metadata-based credentials, even when the process enables `GOOGLE_SDK_GO_LOGGING_LEVEL`. Configure least-privilege credentials and authorize calls in the application. Admin credentials can bypass Firebase Security Rules. A local emulator connection accepts `FIREBASE_DATABASE_EMULATOR_HOST=host:port` and derives the database namespace from the configured HTTPS hostname. An explicit `host:port/?ns=namespace` URL also works and selects that emulator namespace.
 
 ## Revalidate retained snapshots
 
@@ -62,6 +62,20 @@ Each selected path shares its server-issued ETag and JSON snapshot between ordin
 The limits cover retained entries and the bytes used by their path, ETag, and JSON buffer. A full snapshot starts its TTL. An expired entry is discarded when next accessed, and capacity pressure evicts the least recently used entry. Omit `IncludePath` to select all record paths. The predicate receives the validated path without a leading slash and must be pure and safe to call concurrently. Standalone existence and query reads retain their existing request behavior.
 
 A preflight `Get` can warm the cache for a subsequent transaction. That transaction still makes one request to revalidate its first snapshot, and a successful commit is followed by a full response on the next read when the subtree changed. With Firebase Admin Go SDK v4.23.0 and Firebase Tools v15.22.4, an emulator test measured a 4,108-byte cold response and a 0-byte unchanged transaction response. Conditional PUT echoed the full committed JSON and omitted its ETag. The emulator rejected `print=silent` combined with `If-Match`. A future API that lets a verified preflight snapshot feed a compare-and-set would need a separate DALgo capability contract for ownership, authorization, conflicts, and retries.
+
+## Connect with a Firebase Auth ID token
+
+If a service has no database IAM role, give its dedicated Firebase Auth identity access to the required paths in Realtime Database Security Rules. Supply a function with signature `func(context.Context) (string, error)` returning a current Firebase ID token for that identity.
+
+```go
+db, err := dalgo2rtdb.NewDBWithOptions(ctx, cfg, dalgo2rtdb.Options{
+    FirebaseIDToken: &dalgo2rtdb.FirebaseIDTokenSource{Token: currentIDToken},
+})
+```
+
+The callback runs before each request and must handle concurrent use, renewal, identity verification and cancellation. Keep one identity per handle. A failed callback, malformed token or denied request stops that operation without falling back to ADC. The adapter checks the compact token format. Firebase authenticates the token and enforces the database rules.
+
+Use the canonical HTTPS URL for a hosted instance. This mode refuses emulators and UID overrides. Firebase REST sends the ID token in the `auth` query parameter. Keep request URLs out of wire logs, traces and proxy diagnostics. [Firebase REST authentication](https://firebase.google.com/docs/database/rest/auth#firebase_id_tokens)
 
 ## Connect with a scoped service identity
 
